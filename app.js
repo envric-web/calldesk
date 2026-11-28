@@ -50,7 +50,7 @@ const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left
 const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [];
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false;
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -64,6 +64,7 @@ const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1)
 const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
+const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
 const head = (title, ...actions) => h('div', { class: 'head' }, h('h2', { tabindex: '-1' }, title), h('div', { class: 'actions' }, actions));
@@ -205,6 +206,7 @@ async function loadPanels() {
     panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name)').eq('user_id', user.id));
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
+  owner = !!(await sb.rpc('is_owner')).data;
   agentStatus = panels[0].status;
   startPhone();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
@@ -896,6 +898,60 @@ function wrapUp(answered) {
 
 // ---------- leads, split by tag ----------
 
+// Bulk lead import from a CSV (owner only). Name/Phone/Email map to their columns; every other column shows on the lead.
+const CSV_NAME = ['name', 'full name', 'fullname', 'contact', 'contact name', 'customer', 'customer name', 'first name', 'lead'];
+const CSV_PHONE = ['phone', 'phone number', 'phonenumber', 'number', 'mobile', 'cell', 'cell phone', 'tel', 'telephone'];
+const CSV_EMAIL = ['email', 'e-mail', 'email address', 'mail'];
+
+function parseCSV(text) {
+  const rows = [];
+  let row = [], field = '', q = false;
+  text = text.replace(/\r\n?/g, '\n');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; }
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim() !== ''));
+}
+
+async function importLeads(panel, file) {
+  let rows;
+  try { rows = parseCSV(await file.text()); } catch { return alert("Couldn't read that file. Save it as a .csv and try again."); }
+  if (rows.length < 2) return alert('That file has a header but no rows.');
+  const header = rows[0].map(h => h.trim());
+  const find = keys => header.findIndex(h => keys.includes(h.toLowerCase()));
+  const ni = find(CSV_NAME), pi = find(CSV_PHONE), ei = find(CSV_EMAIL);
+  if (ni < 0 && pi < 0) return alert('The file needs at least a Name or Phone column. Give the first row column titles like Name, Phone, Email.');
+  const leads = [];
+  for (const r of rows.slice(1)) {
+    const g = i => (i >= 0 ? (r[i] || '').trim() : '');
+    const name = g(ni), phone = g(pi), email = g(ei);
+    if (!name && !phone) continue;
+    const details = {};
+    header.forEach((h, i) => { if (i !== ni && i !== pi && i !== ei && h && (r[i] || '').trim()) details[h] = r[i].trim(); });
+    // consent is never set by upload: press-1 automated calls need real consent, marked per lead. Imported leads are call-by-hand.
+    leads.push({ panel_id: panel, source: 'Imported file', status: 'call_now', consent: false, name: name || null, phone: phone || null, email: email || null, details });
+  }
+  if (!leads.length) return alert('No rows had a name or a phone number.');
+  if (!confirm(`Import ${leads.length} lead${leads.length === 1 ? '' : 's'} into ${membership().panels.name}?\n\nOnly upload people you have permission to contact. They can be called by hand right away; automated press-1 calls still need each person's consent, so an uploaded list is not auto-dialed.`)) return;
+  let done = 0, failed = 0;
+  for (let i = 0; i < leads.length; i += 500) {
+    const chunk = leads.slice(i, i + 500);
+    const { error } = await sb.from('leads').insert(chunk);
+    if (error) failed += chunk.length; else done += chunk.length;
+  }
+  if (failed) alert(`Imported ${done}. ${failed} could not be added${done ? '' : ' — only the owner account can import leads'}.`);
+  else toast(`Imported ${done} lead${done === 1 ? '' : 's'}`);
+  render();
+}
+
 async function leadsView({ panel, id }) {
   const tab = id in STATUSES ? id : 'call_now';
   const [leads, cbs] = await Promise.all([
@@ -908,20 +964,23 @@ async function leadsView({ panel, id }) {
   leads.forEach(l => { const k = statusOf(l.status); counts[k] = (counts[k] || 0) + 1; });
   const shown = leads.filter(l => statusOf(l.status) === tab);
   return h('section', {},
-    head('Leads', h('button', { class: 'btn', onclick: () => $('#add-lead').toggleAttribute('hidden') }, '+ Add lead')),
-    h('form', { id: 'add-lead', class: 'card form', hidden: true, onsubmit: async e => {
+    head('Leads', isOwner() ? h('div', { class: 'row-actions' },
+      h('label', { class: 'btn' }, 'Import file', h('input', { type: 'file', accept: '.csv,text/csv', hidden: true,
+        onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importLeads(panel, f); } })),
+      h('button', { class: 'btn', onclick: () => $('#add-lead').toggleAttribute('hidden') }, '+ Add lead')) : null),
+    isOwner() ? h('form', { id: 'add-lead', class: 'card form', hidden: true, onsubmit: async e => {
       e.preventDefault();
       const f = new FormData(e.target), notes = f.get('notes');
       const ok = await save(e.target, sb.from('leads').insert({
-        panel_id: panel, assigned_to: isAdmin() ? f.get('assigned_to') || null : user.id, source: 'Added by hand', status: 'call_now',
+        panel_id: panel, assigned_to: f.get('assigned_to') || null, source: 'Added by hand', status: 'call_now',
         name: f.get('name'), phone: f.get('phone'), email: f.get('email'), details: notes ? { Notes: notes } : {},
       }));
       if (ok) { toast('Lead added'); render(); }
     } },
       h('div', { class: 'grid2' }, field('Name', 'name', { required: true }), field('Phone', 'phone', { type: 'tel' }),
         field('Email', 'email', { type: 'email' }), field('Notes', 'notes'),
-        isAdmin() ? label('Send to', h('select', { name: 'assigned_to' }, [['', 'Unassigned (send later)'], ...Object.entries(people)].map(([v, t]) => h('option', { value: v }, t)))) : null),
-      h('div', {}, h('button', { class: 'btn primary' }, 'Save lead'))),
+        label('Send to', h('select', { name: 'assigned_to' }, [['', 'Unassigned (send later)'], ...Object.entries(people)].map(([v, t]) => h('option', { value: v }, t))))),
+      h('div', {}, h('button', { class: 'btn primary' }, 'Save lead'))) : null,
     h('nav', { class: 'tabs', 'aria-label': 'Lead tags' }, Object.entries(STATUSES).map(([k, text]) =>
       h('a', { href: `#${panel}/leads/${k}`, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null },
         k === 'dead' ? 'Dead Leads' : text, h('span', { class: 'n' }, counts[k] || 0)))),
@@ -1104,6 +1163,12 @@ function messageEditor(s, panel) {
     toast('Message saved: press-1 calls and IVR First use it now');
     render();
   };
+  if (!isOwner()) return h('div', { class: 'card press1-msg' }, // other admins see the message but can't change it
+    h('div', { class: 'eyebrow' }, 'What they hear'),
+    s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
+    h('p', { class: 'quote' }, s.text || s.defaultText || '…'),
+    s.end ? h('p', { class: 'muted' }, `${s.end}”`) : null,
+    h('p', { class: 'muted small' }, 'Only the owner account can change this message.'));
   return h('form', { class: 'card press1-msg', onsubmit: save },
     h('div', { class: 'eyebrow' }, 'What they hear'),
     s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
