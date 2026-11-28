@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { SCRIPTS } from './scripts.js';
+const scriptFor = panel => SCRIPTS[panel] || SCRIPTS.default; // new businesses use the general script until they get their own
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = s => document.querySelector(s);
@@ -25,6 +26,7 @@ const NAV_ICONS = { // static, lucide-style outlines
   calls: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4l2.7.7a2 2 0 0 1 1.7 2z"/>',
   recordings: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
   bookings: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  team: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>',
 };
 const navIcon = v => { const s = h('span', { class: 'nav-ico', 'aria-hidden': 'true' }); s.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[v]}</svg>`; return s; };
 
@@ -42,10 +44,12 @@ const skeleton = () => h('section', { class: 'skeleton', 'aria-busy': 'true' }, 
 const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings' };
 // Lead tags. The queue takes call_now; each call's outcome moves the lead to its tag.
 const STATUSES = { call_now: 'Call Now', left_vm: 'Left Voicemail', call_back: 'Call Back', in_progress: 'In Progress', won: 'Won', dead: 'Dead Lead' };
-const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left_vm', 'No answer': 'call_now', 'Not interested': 'dead', 'Not a fit': 'dead', 'Deal agreed': 'won' }; // others → in_progress
+const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left_vm', 'Not answering': 'call_now', 'No answer': 'call_now', 'Not interested': 'dead', 'Dead lead': 'dead', 'Not a fit': 'dead', 'Deal agreed': 'won' }; // others → in_progress
+// outcome button colors
+const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null;
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null;
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -135,20 +139,47 @@ function showLogin() {
   if (SUPABASE_URL.includes('YOUR-PROJECT')) $('#login-error').textContent = 'Not connected yet: fill in config.js.';
 }
 
+$('#mode-toggle').addEventListener('click', () => {
+  signup = !signup;
+  $('#name-field').hidden = !signup;
+  $('#su-name').required = signup;
+  $('#password').autocomplete = signup ? 'new-password' : 'current-password';
+  $('#password').minLength = signup ? 8 : 0;
+  $('#login-title').textContent = signup ? 'Create your account' : 'Welcome back';
+  $('#login-btn').textContent = signup ? 'Create account' : 'Log in';
+  $('#switch-text').textContent = signup ? 'Already have an account?' : 'New to the team?';
+  $('#mode-toggle').textContent = signup ? 'Log in' : 'Create an account';
+  $('#login-error').textContent = $('#login-note').textContent = '';
+  (signup ? $('#su-name') : $('#email')).focus();
+});
+
+const SIGNUP_ERRORS = {
+  'User already registered': 'That email already has an account. Log in instead.',
+  'Signups not allowed for this instance': 'Sign-ups are turned off right now. Ask an admin.',
+};
+
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const btn = e.target.querySelector('button');
+  const btn = $('#login-btn'), email = $('#email').value.trim(), password = $('#password').value;
   btn.disabled = true;
-  $('#login-error').textContent = '';
-  const { error } = await sb.auth.signInWithPassword({ email: $('#email').value.trim(), password: $('#password').value });
+  $('#login-error').textContent = $('#login-note').textContent = '';
+  if (signup) {
+    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name: $('#su-name').value.trim() } } });
+    if (error) $('#login-error').textContent = SIGNUP_ERRORS[error.message] || error.message;
+    else if (!data.session) $('#login-note').textContent = 'Account created. Check your email to confirm it, then log in.';
+  } else {
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) $('#login-error').textContent = error.message === 'Invalid login credentials' ? 'Wrong email or password. Try again.' : error.message;
+  }
   btn.disabled = false;
-  if (error) $('#login-error').textContent = error.message === 'Invalid login credentials' ? 'Wrong email or password. Try again.' : error.message;
 });
 
 $('#logout').addEventListener('click', () => {
   if (call && !confirm("Log out? The open call won't be saved.")) return;
   if (call) stopRecording(call);
+  endShare();
   call = null;
+  clearInterval(approvalTimer);
   sb.auth.signOut();
 });
 window.addEventListener('beforeunload', e => { if (call && Date.now() - dialing > 2000) e.preventDefault(); });
@@ -161,13 +192,33 @@ async function start(u) {
   $('#login').hidden = true;
   $('#app').hidden = false;
   $('#who').replaceChildren(h('span', { class: 'avatar xs', 'aria-hidden': 'true' }, initials(u.email.split('@')[0])), h('span', { class: 'who-mail' }, u.email));
+  await loadPanels();
+}
+
+async function loadPanels() {
   try {
-    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name)').eq('user_id', u.id));
+    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name)').eq('user_id', user.id));
   } catch (e) { return fail(e); }
-  if (!panels.length) return show(empty("Your account isn't in a panel yet. Ask an admin to add you."));
+  if (!panels.length) return waitForApproval();
   agentStatus = panels[0].status;
-  if (!membership()) location.hash = panels[0].panel_id; // hashchange renders
+  // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
+  const target = !membership() ? panels[0].panel_id : route().view === 'team' && !isAdmin() ? route().panel : null;
+  if (target) location.hash = target; // hashchange renders
   else render();
+}
+
+// New sign-ups see nothing until a panel admin adds them on the Team page; this opens the app as soon as they do.
+function waitForApproval() {
+  show(h('section', { class: 'waiting enter' }, h('div', { class: 'card' },
+    h('h2', { tabindex: '-1' }, "You're signed up"),
+    h('p', {}, 'An admin needs to add you to a panel before you can see leads and calls. This page opens by itself as soon as they do.'),
+    h('p', { class: 'muted small' }, 'Signed in as ', user.email))));
+  clearInterval(approvalTimer);
+  approvalTimer = setInterval(async () => {
+    if (!user) return clearInterval(approvalTimer);
+    const { data } = await sb.from('members').select('panel_id').eq('user_id', user.id);
+    if (data?.length) { clearInterval(approvalTimer); toast("You're in"); loadPanels(); }
+  }, 15000);
 }
 
 async function setStatus(s) {
@@ -189,6 +240,7 @@ async function render() {
     h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
   $('#nav').replaceChildren(
     ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text)),
+    isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
     call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
       call.live ? [h('span', { class: 'live' }), 'On call ', h('b', { 'data-since': iso(call.pickedAt) }, ago(call.pickedAt))] : 'Open call') : '');
   $('#status').replaceChildren(...Object.entries(AGENT).map(([v, text]) => h('button', {
@@ -200,14 +252,14 @@ async function render() {
     people = Object.fromEntries(mem.map(x => [x.user_id, x.name || 'Unnamed']));
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
       ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
-    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView }[r.view] || queueView;
+    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView }[r.view] || queueView;
     const el = await view(r);
     if (id !== renderId) return; // a newer click won the race
     const fresh = location.hash !== lastHash;
     if (fresh) el.classList.add('enter'); // animate page changes, not the queue's refresh
     lastHash = location.hash;
     show(el);
-    document.title = `${r.view === 'call' ? (call?.live ? 'On call' : 'Call') : r.view === 'lead' ? 'Lead' : VIEWS[r.view] || 'Queue'} · Call Desk`;
+    document.title = `${r.view === 'call' ? (call?.live ? 'On call' : 'Call') : { ...VIEWS, lead: 'Lead', team: 'Team' }[r.view] || 'Queue'} · Call Desk`;
     // keep keyboard focus somewhere sensible when the clicked control disappears
     if (focusNext) { const sel = focusNext; setTimeout(() => el.querySelector(sel)?.focus()); } // after the script's own input focus
     else if (fresh) el.querySelector('h2')?.focus({ preventScroll: true });
@@ -257,13 +309,18 @@ async function queueView({ panel }) {
 // ---------- call screen: open → (Picked up) on call + recording → (End call) saved → wrap up ----------
 
 function begin(kind, it) {
-  const panel = route().panel, S = SCRIPTS[panel];
-  if (!S) return alert('No call script for this panel yet.');
+  const panel = route().panel, S = scriptFor(panel);
   call = { panel, kind, lead: it?.lead || null, bookingId: it?.bookingId || null,
     name: it?.name || '', phone: it?.phone || '', email: it?.email || '', source: it?.note || '',
     outcome: '', notes: '', cbAt: '', live: false, pickedAt: null, ended: false, reachedEnd: false, duration: 0,
     rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null,
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
+  const c = call;
+  startRecording(c); // first, while the click still counts as a gesture for the share prompt
+  if (kind === 'out' && c.phone) {
+    if (navigator.mediaDevices?.getDisplayMedia) window.open(gvoice(c.phone), 'gvoice'); // opens or reuses one Google Voice tab, number filled in
+    else dial(c.phone); // phones: the dialer
+  }
   go('call');
 }
 
@@ -274,19 +331,32 @@ function noteRec(c, text) {
 }
 
 // Browser recording of a Google Voice call: the Google Voice tab's audio (them) + the microphone (you). Chrome/Edge on a computer.
+// The tab share is asked for once and kept for the session, so later calls start recording without asking again.
+let shared = null;
+function endShare() {
+  if (shared) [shared.tab, shared.mic].forEach(s => s?.getTracks().forEach(t => t.stop()));
+  shared = null;
+}
+
 async function startRecording(c) {
+  if (c.rec) return;
   if (!navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder) return noteRec(c, 'Not recording. Recording needs Chrome or Edge on a computer.');
-  let tab;
-  try { tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, selfBrowserSurface: 'exclude' }); }
-  catch { return noteRec(c, 'Not recording. Tab sharing was cancelled.'); }
-  const mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
-  if (call !== c || !c.live) { [tab, mic].forEach(s => s?.getTracks().forEach(t => t.stop())); return; } // call ended while choosing
-  const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
+  if (!shared?.tab.getAudioTracks().some(t => t.readyState === 'live')) {
+    endShare();
+    let tab;
+    try { tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, selfBrowserSurface: 'exclude' }); }
+    catch { return noteRec(c, 'Not recording. Share the Google Voice tab when asked to record.'); }
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+    shared = { tab, mic };
+    tab.getVideoTracks()[0]?.addEventListener('ended', () => { if (shared?.tab === tab) endShare(); }); // "Stop sharing" clicked
+  }
+  if (call !== c || c.ended) return; // call ended while choosing
+  const { tab, mic } = shared, ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
   for (const s of [tab, mic]) if (s?.getAudioTracks().length) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(dest);
   const chunks = [], rec = new MediaRecorder(dest.stream, { audioBitsPerSecond: 32000 });
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   rec.start(5000);
-  c.rec = { rec, chunks, streams: [tab, mic], ctx };
+  c.rec = { rec, chunks, ctx };
   const theirs = tab.getAudioTracks().length;
   noteRec(c, !theirs ? '● Recording your voice only. Next time, tick “Share tab audio” to record theirs.'
     : mic ? '● Recording. Say: “Just so you know, this call is recorded.”' : '● Recording their voice only. Allow the microphone to record yours.');
@@ -298,8 +368,7 @@ function stopRecording(c) {
   c.rec = null;
   return new Promise(done => {
     r.rec.onstop = () => {
-      r.streams.forEach(s => s?.getTracks().forEach(t => t.stop()));
-      r.ctx.close();
+      r.ctx.close(); // the shared tab stays shared for the next call
       done(new Blob(r.chunks, { type: r.rec.mimeType || 'audio/webm' }));
     };
     r.rec.stop();
@@ -318,7 +387,7 @@ function pickup() {
   const c = call;
   c.live = true;
   c.pickedAt = Date.now();
-  const recording = startRecording(c); // first, while the click still counts as a user gesture for the share prompt
+  const recording = c.rec ? null : startRecording(c); // normally already recording since Call now; this retries in the same click
   focusNext = '.end';
   render();
   return recording;
@@ -332,7 +401,7 @@ function hangup() {
   c.ended = true;
   c.duration = Math.round((Date.now() - c.pickedAt) / 1000);
   const stopped = stopRecording(c);
-  focusNext = '#coach select';
+  focusNext = '#coach input[name=outcome]';
   render();
   c.upload = (async () => {
     c.callId = crypto.randomUUID();
@@ -381,12 +450,12 @@ async function callView() {
         call.email || call.source ? h('div', { class: 'muted small' }, [call.email, call.source].filter(Boolean).join(' · ')) : null,
         h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
-          h('a', { class: 'ctl', href: gvoice(call.phone), target: '_blank', rel: 'noopener',
+          h('a', { class: 'ctl', href: gvoice(call.phone), target: 'gvoice',
             onclick: e => { if (!call.phone) e.preventDefault(); else e.currentTarget.href = gvoice(call.phone); } }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
         state === 'ready' ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
-          h('p', { class: 'muted small' }, 'Tap when they answer. To record, pick the Google Voice tab and tick “Share tab audio”.'),
+          h('p', { class: 'muted small' }, 'Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.'),
         ] : null,
         state === 'live' ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
@@ -399,7 +468,7 @@ async function callView() {
 }
 
 function coachCard() {
-  const S = SCRIPTS[call.panel], top = call.hist.at(-1), step = S.steps[top.id], n = call.hist.length;
+  const S = scriptFor(call.panel), top = call.hist.at(-1), step = S.steps[top.id], n = call.hist.length;
   const redraw = () => { const el = coachCard(); $('#coach').replaceWith(el); if (!el.querySelector('input')) el.querySelector('.quote')?.focus({ preventScroll: true }); };
   const answered = (call.reachedEnd ? call.hist : call.hist.slice(0, -1)).filter(x => S.steps[x.id].k && x.a);
 
@@ -417,7 +486,7 @@ function coachCard() {
     if (outcome) call.outcome = outcome;
     if (next !== 'end') { call.hist.push({ id: next }); return redraw(); }
     call.reachedEnd = true;
-    if (call.live) hangup(); else { call.ended = true; focusNext = '#coach select'; render(); }
+    if (call.live) hangup(); else { call.ended = true; stopRecording(call); focusNext = '#coach input[name=outcome]'; render(); } // never answered: drop the ringing
   };
   let body;
   if (step.input) {
@@ -444,10 +513,18 @@ function coachCard() {
 }
 
 function wrapUp(answered) {
-  const S = SCRIPTS[call.panel];
+  const S = scriptFor(call.panel);
   const cb = h('input', { type: 'datetime-local', value: call.cbAt, required: call.outcome === 'Call back later', oninput: e => { call.cbAt = e.target.value; } });
-  const outcome = h('select', { required: true, onchange: e => { call.outcome = e.target.value; cb.required = call.outcome === 'Call back later'; } },
-    h('option', { value: '' }, 'Choose…'), S.outcomes.map(o => h('option', { selected: o === call.outcome }, o)));
+  const cbField = label('Call back on (date and time)', cb, true);
+  cbField.hidden = call.outcome !== 'Call back later';
+  const outcome = h('fieldset', { class: 'outcomes' }, h('legend', {}, 'How did it go?'), S.outcomes.map(o =>
+    h('label', { class: 'chip ' + (OUTCOME_TONE[o] || 'blue') },
+      h('input', { type: 'radio', name: 'outcome', value: o, required: true, checked: o === call.outcome, onchange: () => {
+        call.outcome = o;
+        cb.required = o === 'Call back later';
+        cbField.hidden = !cb.required;
+        if (cb.required) cb.focus();
+      } }), h('span', {}, o))));
   return h('form', { class: 'form', onsubmit: async e => {
     e.preventDefault();
     const form = e.target, c = call, at = c.cbAt ? new Date(c.cbAt).toISOString() : null, leadId = c.lead?.id || null;
@@ -476,7 +553,7 @@ function wrapUp(answered) {
     toast(leadId ? `Call saved · moved to ${STATUSES[OUTCOME_STATUS[c.outcome] || 'in_progress']}` : 'Call saved');
     go('queue');
   } },
-    label('Outcome', outcome, true), label('Call back at', cb),
+    outcome, cbField,
     h('div', {}, h('button', { class: 'btn primary' }, 'Save call')));
 }
 
@@ -589,6 +666,51 @@ async function recordingsView({ panel }) {
     head(['Saved Call Recordings ', h('span', { class: 'count' }, rows.length)]),
     rows.length ? h('div', { class: 'list' }, rows.map(callRow))
       : empty('No recordings yet. Tap “They answered” when a call connects; the recording appears here after End call.'));
+}
+
+// ---------- team (admins): approve sign-ups, roles, names, remove ----------
+
+async function teamView({ panel }) {
+  if (!isAdmin()) return empty('Only admins can manage the team.');
+  const [profiles, mem] = await Promise.all([
+    q(sb.from('profiles').select('id, email, name, created_at').order('created_at', { ascending: false })),
+    q(sb.from('members').select('user_id, role, name, status').eq('panel_id', panel)),
+  ]);
+  const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
+  const waiting = profiles.filter(p => !inPanel.has(p.id));
+  const panelName = membership().panels.name;
+  const act = async (promise, msg) => { const { error } = await promise; if (error) alert(error.message); else { toast(msg); render(); } };
+  const add = (p, role) => () => act(sb.from('members').insert({ user_id: p.id, panel_id: panel, role, name: p.name }), `${p.name || p.email} added as ${role}`);
+  const rename = m => () => {
+    const name = prompt('Name shown in the app and the call script', m.name || '');
+    if (name != null) act(sb.from('members').update({ name: name.trim() || null }).eq('user_id', m.user_id).eq('panel_id', panel), 'Name saved');
+  };
+  const remove = (m, label) => () => {
+    if (confirm(`Remove ${label} from ${panelName}? They lose access to its leads and calls.`))
+      act(sb.from('members').delete().eq('user_id', m.user_id).eq('panel_id', panel), `${label} removed`);
+  };
+  return h('section', {},
+    head('Team'),
+    h('p', { class: 'muted' }, 'Send your team the link. They tap “Create an account”, then show up here for you to add.'),
+    h('h3', {}, `Waiting to join ${panelName}`),
+    waiting.length ? h('div', { class: 'list' }, waiting.map(p => h('div', { class: 'row' },
+      h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
+      h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}`)),
+      h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add as member'),
+      h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'))))
+      : h('p', { class: 'muted' }, 'Nobody waiting right now.'),
+    h('h3', {}, `In ${panelName}`),
+    h('div', { class: 'list' }, mem.map(m => {
+      const p = byId[m.user_id] || {}, self = m.user_id === user.id, label = m.name || p.name || p.email || 'Unnamed';
+      return h('div', { class: 'row' },
+        h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }),
+        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status]].filter(Boolean).join(' · '))),
+        h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
+        self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
+          : h('label', { class: 'assign' }, h('span', { class: 'sr' }, `Role for ${label}`), select([['member', 'Member'], ['admin', 'Admin']], m.role,
+            v => act(sb.from('members').update({ role: v }).eq('user_id', m.user_id).eq('panel_id', panel), `${label} is now ${v}`))),
+        self ? null : h('button', { class: 'btn small ghost', onclick: remove(m, label) }, 'Remove'));
+    })));
 }
 
 // ---------- bookings ----------

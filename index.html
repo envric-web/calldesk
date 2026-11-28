@@ -79,6 +79,13 @@
   .login-card { position: relative; z-index: 1; width: 100%; max-width: 390px; background: color-mix(in srgb, var(--card) 86%, transparent); backdrop-filter: blur(16px);
     padding: 34px; border-radius: 22px; border: 1px solid var(--line); box-shadow: var(--shadow-card); display: grid; gap: 14px; animation: rise .6s var(--ease) both; }
   .login-card h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -.03em; }
+  .form-note { margin: 0; color: var(--green); font-weight: 600; font-size: 14px; }
+  .form-note:empty, .form-error:empty { display: none; }
+  .switch { margin: 0; text-align: center; }
+  .switch .link { color: var(--blue-ink); font-weight: 600; }
+  .waiting .card { max-width: 520px; display: grid; gap: 10px; }
+  .waiting h2 { margin: 0; font-size: 22px; }
+  .waiting p { margin: 0; }
 
   .brand { font-weight: 800; letter-spacing: -.02em; font-size: 17px; display: flex; align-items: center; gap: 10px; }
   .brand::before { content: ""; width: 26px; height: 26px; border-radius: 8px; background: conic-gradient(from 200deg, var(--brand-a), var(--blue), var(--brand-b), var(--brand-a));
@@ -308,6 +315,16 @@
   .choice:hover { border-color: var(--blue); background: var(--blue-soft); transform: translateX(4px); box-shadow: var(--shadow); }
   .choice:active { transform: translateX(4px) scale(.99); }
   .covered { font-size: 13px; color: var(--green); }
+  .outcomes { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .outcomes legend { padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .chip { --tone: var(--blue); position: relative; display: inline-flex; align-items: center; padding: 9px 14px; border-radius: 999px; border: 1px solid var(--field);
+    background: var(--card); font-weight: 600; font-size: 14px; cursor: pointer; transition: background .2s, border-color .2s, color .2s, transform .18s var(--ease); }
+  .chip:hover { border-color: var(--tone); transform: translateY(-1px); }
+  .chip input { position: absolute; opacity: 0; pointer-events: none; }
+  .chip:has(input:checked) { background: var(--tone); border-color: var(--tone); color: #fff; }
+  .chip:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .chip.violet { --tone: #6a3fc9; } .chip.amber { --tone: #a35c00; } .chip.gray { --tone: #4b5565; }
+  .chip.red { --tone: var(--danger-solid); } .chip.green { --tone: var(--success-solid); } .chip.blue { --tone: #2f5be0; }
   .faq summary { cursor: pointer; font-weight: 700; }
   .faq[open] > div { animation: rise .3s var(--ease) both; }
   .faq div { margin-top: 12px; }
@@ -353,11 +370,14 @@
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card">
     <div class="brand">Call Desk</div>
-    <h1>Welcome back</h1>
+    <h1 id="login-title">Welcome back</h1>
+    <label class="field" id="name-field" hidden><span>Your name</span><input id="su-name" autocomplete="name"></label>
     <label class="field"><span>Email</span><input id="email" type="email" autocomplete="email" required></label>
     <label class="field"><span>Password</span><input id="password" type="password" autocomplete="current-password" required></label>
-    <button class="btn primary wide">Log in</button>
+    <button class="btn primary wide" id="login-btn">Log in</button>
     <p id="login-error" class="form-error" role="alert"></p>
+    <p id="login-note" class="form-note" role="status"></p>
+    <p class="switch muted small"><span id="switch-text">New to the team?</span> <button type="button" class="link" id="mode-toggle">Create an account</button></p>
   </form>
 </section>
 
