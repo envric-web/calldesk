@@ -27,6 +27,7 @@ const NAV_ICONS = { // static, lucide-style outlines
   recordings: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
   bookings: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   team: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
   press1: '<path d="M15 3h6v6M21 3l-7 7"/><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3"/>',
 };
 const navIcon = v => { const s = h('span', { class: 'nav-ico', 'aria-hidden': 'true' }); s.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[v]}</svg>`; return s; };
@@ -42,7 +43,7 @@ function toast(msg) {
 const skeleton = () => h('section', { class: 'skeleton', 'aria-busy': 'true' }, h('i', { class: 'sk-title' }),
   h('div', { class: 'list' }, [1, 2, 3, 4].map(() => h('div', { class: 'row' }, h('i', { class: 'sk-avatar' }), h('div', { class: 'grow' }, h('i', { class: 'sk-line' }), h('i', { class: 'sk-line short' }))))));
 
-const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings' };
+const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings', phone: 'My phone' };
 // Lead tags. The queue takes call_now; each call's outcome moves the lead to its tag.
 const STATUSES = { call_now: 'Call Now', left_vm: 'Left Voicemail', call_back: 'Call Back', in_progress: 'In Progress', won: 'Won', dead: 'Dead Lead' };
 const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left_vm', 'Not answering': 'call_now', 'No answer': 'call_now', 'Not interested': 'dead', 'Dead lead': 'dead', 'Not a fit': 'dead', 'Deal agreed': 'won' }; // others → in_progress
@@ -50,20 +51,24 @@ const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left
 const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false;
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myGv = {};
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
 const tel = p => 'tel:' + (p || '').replace(/[^\d+]/g, '');
 const e164 = p => { const d = (p || '').replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.length === 10 ? '+1' + d : d.length === 11 && d[0] === '1' ? '+' + d : d; };
+const usPhone = p => (p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3'); // +12165550142 → (216) 555-0142
 // Google Voice has no calling API; this official link opens a call with the number filled in (first signed-in Google account)
-const gvoice = p => 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(e164(p));
+// authuser picks the person's own Google account when several are signed in to the browser (the Test button on My phone shows it works)
+const gvAccount = () => myGv.gv_email ? '&authuser=' + encodeURIComponent(myGv.gv_email) : '';
+const gvoice = p => 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(e164(p)) + gvAccount();
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const initials = n => (n || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1).split('/'); return { panel, view, id }; };
 const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
+const needsGv = () => !phoneReady && !myGv.gv_number; // no business line connected and no Google Voice of their own yet
 const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
@@ -207,6 +212,7 @@ async function loadPanels() {
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
+  myGv = (await sb.from('profiles').select('gv_number, gv_email').eq('id', user.id).maybeSingle()).data || {};
   agentStatus = panels[0].status;
   startPhone();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
@@ -247,7 +253,8 @@ async function render() {
   $('#panels').replaceChildren(...panels.map(p => h('a', { href: '#' + p.panel_id, class: p.panel_id === r.panel ? 'panel on' : 'panel', 'data-panel': p.panel_id },
     h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
   $('#nav').replaceChildren(
-    ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text)),
+    ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text,
+      v === 'phone' && needsGv() ? h('span', { class: 'pill' }, 'Connect') : null)),
     isAdmin() ? h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls') : '',
     isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
     call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
@@ -262,7 +269,7 @@ async function render() {
     team = mem;
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
       ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
-    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View }[r.view] || queueView;
+    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View, phone: phoneView }[r.view] || queueView;
     const el = await view(r);
     if (id !== renderId) return; // a newer click won the race
     const fresh = location.hash !== lastHash;
@@ -312,6 +319,7 @@ async function queueView({ panel }) {
     head(['Call queue ', h('span', { class: 'count' }, items.length)],
       h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
     agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
+    needsGv() ? h('div', { class: 'notice' }, 'Connect your Google Voice before you make calls. ', h('a', { href: `#${panel}/phone` }, 'Connect it on My phone')) : null,
     h('form', { class: 'manual card', onsubmit: e => {
       e.preventDefault();
       const v = e.target.num.value.trim();
@@ -327,6 +335,10 @@ async function queueView({ panel }) {
 // ---------- call screen: open → (Picked up) on call + recording → (End call) saved → wrap up ----------
 
 function begin(kind, it) {
+  if (kind === 'out' && it?.phone && !it.pick && needsGv() && navigator.mediaDevices?.getDisplayMedia) { // computers call from the person's own Google Voice; phones use their dialer
+    toast('Connect your Google Voice first');
+    return go('phone');
+  }
   const panel = route().panel, S = scriptFor(panel);
   call = { panel, kind, lead: it?.lead || null, bookingId: it?.bookingId || null,
     name: it?.name || '', phone: it?.phone || '', email: it?.email || '', source: it?.note || '',
@@ -1072,10 +1084,59 @@ async function recordingsView({ panel }) {
 
 // ---------- team (admins): approve sign-ups, roles, names, remove ----------
 
+// My phone: everyone connects their own free Google Voice (Google allows one person per free account).
+// Google has no API, so "connected" means the number and Gmail are saved here; Test opens their Voice to show it's the right account.
+async function phoneView() {
+  const save = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), num = e164(f.get('num').trim()), email = f.get('email').trim().toLowerCase();
+    if (!/^\+1\d{10}$/.test(num)) return alert('Enter your Google Voice number: 10 digits, like (216) 555-0123.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return alert('Enter the Gmail address you use for Google Voice.');
+    const { data, error } = await sb.from('profiles').update({ gv_number: num, gv_email: email }).eq('id', user.id).select('gv_number, gv_email');
+    if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ''}.`);
+    myGv = data[0];
+    toast('Google Voice connected');
+    render();
+  };
+  const disconnect = async () => {
+    if (!confirm('Disconnect your Google Voice from Call Desk? Your Google Voice account itself stays as it is.')) return;
+    const { error } = await sb.from('profiles').update({ gv_number: null, gv_email: null }).eq('id', user.id);
+    if (error) return alert(error.message);
+    myGv = {};
+    toast('Google Voice disconnected');
+    render();
+  };
+  const form = h('form', { class: 'form', onsubmit: save },
+    label('Your Google Voice number', h('input', { name: 'num', type: 'tel', required: true, maxlength: 20, placeholder: '(216) 555-0123', value: usPhone(myGv.gv_number), autocomplete: 'off' }), true),
+    label('Gmail you use for Google Voice', h('input', { name: 'email', type: 'email', required: true, maxlength: 120, placeholder: 'you@gmail.com', value: myGv.gv_email || '', autocomplete: 'off' }), true),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, myGv.gv_number ? 'Save' : 'Connect')));
+  const check = (ok, text) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), text);
+  return h('section', {},
+    head('My phone'),
+    h('div', { class: 'card press1-msg' },
+      h('div', { class: 'eyebrow' }, 'Google Voice (free)'),
+      myGv.gv_number ? [
+        check(true, `Connected: ${usPhone(myGv.gv_number)} on ${myGv.gv_email}`),
+        h('p', { class: 'muted small' }, 'Call buttons open your Google Voice with the number filled in: press call there. Customers see your Google Voice number. To record, pick the Google Voice tab when Chrome asks and turn on “Share tab audio”.'),
+        h('div', { class: 'actions' },
+          h('a', { class: 'btn', href: 'https://voice.google.com/u/0/calls?' + gvAccount().slice(1), target: 'gvoice' }, 'Test: open my Google Voice'),
+          h('button', { class: 'btn ghost', onclick: disconnect }, 'Disconnect')),
+        h('details', {}, h('summary', { class: 'muted small' }, 'Change number or Gmail'), form),
+      ] : [
+        check(false, 'Not connected yet'),
+        h('ol', {},
+          h('li', {}, 'Open ', h('a', { href: 'https://voice.google.com/', target: '_blank', rel: 'noopener' }, 'voice.google.com'), ' and sign in with your own personal Gmail. Work accounts (like name@yourbusiness.com) have to pay, and free Google Voice is one person per account, so use your own.'),
+          h('li', {}, 'Pick a free number (try 216 first, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'),
+          h('li', {}, 'Type that number and Gmail below and click Connect.')),
+        form,
+      ]),
+    phoneReady ? h('p', { class: 'muted small' }, 'The business phone line is connected, so calls from Call Desk go through it. Google Voice is your backup.') : null);
+}
+
 async function teamView({ panel }) {
   if (!isAdmin()) return empty('Only admins can manage the team.');
   const [profiles, mem] = await Promise.all([
-    q(sb.from('profiles').select('id, email, name, created_at, requested_panel').order('created_at', { ascending: false })),
+    q(sb.from('profiles').select('id, email, name, created_at, requested_panel, gv_number').order('created_at', { ascending: false })),
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
@@ -1115,7 +1176,8 @@ async function teamView({ panel }) {
       const p = byId[m.user_id] || {}, self = m.user_id === user.id, label = m.name || p.name || p.email || 'Unnamed';
       return h('div', { class: 'row' },
         h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }),
-        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell ? `cell ${m.cell}` : 'no cell'].filter(Boolean).join(' · '))),
+        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell ? `cell ${m.cell}` : 'no cell',
+          p.gv_number ? `Google Voice ${usPhone(p.gv_number)}` : 'Google Voice not connected'].filter(Boolean).join(' · '))),
         h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
         h('button', { class: 'btn small ghost', onclick: setCell(m) }, 'Cell'),
         self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
