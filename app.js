@@ -1063,7 +1063,33 @@ async function teamView({ panel }) {
     })));
 }
 
-// ---------- press-1 calls (admins): automated outbound calls; press 1 rings Available agents (Edge Function `press1`, Twilio) ----------
+// ---------- press-1 calls (admins): automated outbound calls; press 1 joins the live queue (Edge Function `press1`, Twilio) ----------
+
+// Phone line: an admin pastes two values from the Twilio console; the `voice` function creates the API key, calling app and number webhook.
+function phoneLine(s) {
+  const connect = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), btn = e.target.querySelector('button');
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    const r = await voice('connect', { sid: f.get('sid'), authToken: f.get('authToken') });
+    btn.disabled = false;
+    btn.textContent = 'Connect';
+    if (r?.error) return alert(r.error);
+    toast(`Phone line connected: ${r.number}`);
+    if (r.trial) alert('Twilio trial: calls only reach numbers verified in Twilio (like your own cell), and people hear a short trial message first. Upgrade in Twilio to call leads.');
+    stopPhone();
+    startPhone();
+    render();
+  };
+  const fields = h('form', { class: 'form', onsubmit: connect },
+    h('p', { class: 'muted small' }, 'Twilio console home page → Account Info: copy these two here. Call Desk sets up the rest.'),
+    label('Account SID', h('input', { name: 'sid', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'AC…' }), true),
+    label('Auth Token', h('input', { name: 'authToken', type: 'password', required: true, autocomplete: 'off' }), true),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
+  return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, 'Phone line (Twilio)'),
+    s.configured ? [h('p', {}, `Connected: ${s.number}`), h('details', {}, h('summary', { class: 'muted small' }, 'Switch Twilio account'), fields)] : fields);
+}
 
 async function press1View({ panel }) {
   if (!isAdmin()) return empty('Only admins can run press-1 calls.');
@@ -1088,10 +1114,11 @@ async function press1View({ panel }) {
     head('Press-1 calls', h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), n ? `Call next ${n} lead${n === 1 ? '' : 's'}` : 'Call leads')),
     res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
     h('div', { class: 'card checks' },
-      check(s.configured, 'Twilio connected', 'Twilio not connected yet: add the Twilio secrets in Supabase'),
+      check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect Twilio below'),
       check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls`, 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
+    phoneLine(s),
     h('div', { class: 'card press1-msg' }, h('div', { class: 'eyebrow' }, 'What they hear'),
       h('p', { class: 'quote' }, `“${s.message || '…'}”`),
       h('p', { class: 'muted small' }, 'Press 1 puts them in the live queue, where an Available agent picks them up in the app (recorded). Press 9 marks them do-not-call. Each click calls one lead per Available agent, so nobody waits long.')),
