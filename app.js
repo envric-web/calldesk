@@ -1,0 +1,636 @@
+import { createClient } from '@supabase/supabase-js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { SCRIPTS } from './scripts.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = s => document.querySelector(s);
+
+// Element builder. Strings become text nodes, so lead data from forms can never inject HTML.
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v != null && v !== false) el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(Infinity).filter(x => x != null && x !== false));
+  return el;
+}
+
+const PHONE_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>';
+const phoneIcon = () => { const s = h('span', { class: 'ico' }); s.innerHTML = PHONE_SVG; return s; }; // static markup only
+const NAV_ICONS = { // static, lucide-style outlines
+  queue: '<path d="M3 6h18M3 12h18M3 18h12"/>',
+  leads: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 9M22 21a7 7 0 0 0-4-6.3"/>',
+  calls: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4l2.7.7a2 2 0 0 1 1.7 2z"/>',
+  recordings: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
+  bookings: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+};
+const navIcon = v => { const s = h('span', { class: 'nav-ico', 'aria-hidden': 'true' }); s.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[v]}</svg>`; return s; };
+
+// Small confirmation that slides in bottom-right.
+function toast(msg) {
+  const t = h('div', { class: 'toast' }, '✓ ', msg);
+  $('#toasts').append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 350); }, 2600);
+}
+
+// Shimmer placeholder while a page loads.
+const skeleton = () => h('section', { class: 'skeleton', 'aria-busy': 'true' }, h('i', { class: 'sk-title' }),
+  h('div', { class: 'list' }, [1, 2, 3, 4].map(() => h('div', { class: 'row' }, h('i', { class: 'sk-avatar' }), h('div', { class: 'grow' }, h('i', { class: 'sk-line' }), h('i', { class: 'sk-line short' }))))));
+
+const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings' };
+// Lead tags. The queue takes call_now; each call's outcome moves the lead to its tag.
+const STATUSES = { call_now: 'Call Now', left_vm: 'Left Voicemail', call_back: 'Call Back', in_progress: 'In Progress', won: 'Won', dead: 'Dead Lead' };
+const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left_vm', 'No answer': 'call_now', 'Not interested': 'dead', 'Not a fit': 'dead', 'Deal agreed': 'won' }; // others → in_progress
+const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
+const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null;
+
+const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+const iso = ms => new Date(ms).toISOString();
+const tel = p => 'tel:' + (p || '').replace(/[^\d+]/g, '');
+const e164 = p => { const d = (p || '').replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.length === 10 ? '+1' + d : d.length === 11 && d[0] === '1' ? '+' + d : d; };
+// Google Voice has no calling API; this official link opens a call with the number filled in (first signed-in Google account)
+const gvoice = p => 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(e164(p));
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const initials = n => (n || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1).split('/'); return { panel, view, id }; };
+const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
+const membership = () => panels.find(p => p.panel_id === route().panel);
+const isAdmin = () => membership()?.role === 'admin';
+const show = el => $('#main').replaceChildren(el);
+const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
+const head = (title, ...actions) => h('div', { class: 'head' }, h('h2', { tabindex: '-1' }, title), h('div', { class: 'actions' }, actions));
+const empty = text => h('div', { class: 'empty' }, text);
+const pill = s => { const k = statusOf(s); return h('span', { class: 'pill s-' + k }, STATUSES[k]); };
+const label = (text, control, req) => h('label', { class: req ? 'field req' : 'field' }, h('span', {}, text), control);
+const field = (text, name, attrs = {}) => label(text, h('input', { name, ...attrs }), attrs.required);
+const kv = (k, v) => v ? h('div', { class: 'kv-row' }, h('span', {}, k), h('div', {}, v)) : null;
+const nameLink = r => r.lead_id ? h('a', { href: `#${route().panel}/lead/${r.lead_id}`, class: 'strong' }, r.name || r.phone || 'Lead') : h('strong', {}, r.name || r.phone || 'Unknown');
+
+function ago(t) {
+  const s = Math.round((Date.now() - new Date(t)) / 1000);
+  if (s < 0) return `in ${Math.ceil(-s / 60)}m`;
+  if (s < 3600) return clock(s);
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+  return `${Math.floor(s / 86400)}d`;
+}
+setInterval(() => document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); }), 1000);
+// shortcut: the queue polls every 20 s; switch to Supabase Realtime if leads need to appear instantly
+setInterval(() => { if (user && panels.length && route().view === 'queue' && !document.hidden) render(); }, 20000);
+
+async function q(promise) {
+  const { data, error } = await promise;
+  if (error) throw error;
+  return data;
+}
+
+// Saves from a form: shows the error inside the form and keeps what was typed.
+async function save(form, promise) {
+  const btn = form.querySelector('button.primary');
+  btn.disabled = true;
+  form.querySelector('.form-error')?.remove();
+  const { error } = await promise;
+  btn.disabled = false;
+  if (error) form.append(h('p', { class: 'form-error', role: 'alert' }, error.message));
+  return !error;
+}
+
+function select(options, value, onchange) {
+  return h('select', { onchange: e => onchange(e.target.value) }, options.map(o => {
+    const [v, text] = Array.isArray(o) ? o : [o, o];
+    return h('option', { value: v, selected: v === (value ?? '') }, text);
+  }));
+}
+
+function dial(phone) {
+  if (!phone) return;
+  dialing = Date.now();
+  location.href = tel(phone); // on a phone this opens the dialer
+}
+
+// ---------- theme (index.html sets it before first paint) ----------
+
+const markTheme = () => document.querySelectorAll('[data-theme-set]').forEach(b =>
+  b.setAttribute('aria-pressed', String(b.dataset.themeSet === document.documentElement.dataset.theme)));
+document.querySelectorAll('[data-theme-set]').forEach(b => b.addEventListener('click', () => {
+  document.documentElement.dataset.theme = b.dataset.themeSet;
+  localStorage.setItem('theme', b.dataset.themeSet);
+  markTheme();
+}));
+markTheme();
+
+// ---------- login ----------
+
+sb.auth.onAuthStateChange((event, session) => {
+  if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') return;
+  setTimeout(() => session ? start(session.user) : showLogin()); // supabase-js: don't await other calls inside this callback
+});
+
+function showLogin() {
+  user = null;
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  if (SUPABASE_URL.includes('YOUR-PROJECT')) $('#login-error').textContent = 'Not connected yet: fill in config.js.';
+}
+
+$('#login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button');
+  btn.disabled = true;
+  $('#login-error').textContent = '';
+  const { error } = await sb.auth.signInWithPassword({ email: $('#email').value.trim(), password: $('#password').value });
+  btn.disabled = false;
+  if (error) $('#login-error').textContent = error.message === 'Invalid login credentials' ? 'Wrong email or password. Try again.' : error.message;
+});
+
+$('#logout').addEventListener('click', () => {
+  if (call && !confirm("Log out? The open call won't be saved.")) return;
+  if (call) stopRecording(call);
+  call = null;
+  sb.auth.signOut();
+});
+window.addEventListener('beforeunload', e => { if (call && Date.now() - dialing > 2000) e.preventDefault(); });
+window.addEventListener('hashchange', () => { if (user && panels.length) render(); });
+$('.skip').addEventListener('click', () => $('#main').focus());
+
+async function start(u) {
+  if (user?.id === u.id) return;
+  user = u;
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  $('#who').replaceChildren(h('span', { class: 'avatar xs', 'aria-hidden': 'true' }, initials(u.email.split('@')[0])), h('span', { class: 'who-mail' }, u.email));
+  try {
+    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name)').eq('user_id', u.id));
+  } catch (e) { return fail(e); }
+  if (!panels.length) return show(empty("Your account isn't in a panel yet. Ask an admin to add you."));
+  agentStatus = panels[0].status;
+  if (!membership()) location.hash = panels[0].panel_id; // hashchange renders
+  else render();
+}
+
+async function setStatus(s) {
+  const { error } = await sb.rpc('set_my_status', { s });
+  if (error) return alert(error.message);
+  agentStatus = s;
+  toast(`Status: ${AGENT[s]}`);
+  render();
+}
+
+// ---------- layout ----------
+
+async function render() {
+  const r = route(), id = ++renderId;
+  if (!membership()) { location.hash = panels[0].panel_id; return; }
+  if (r.view === 'call' && !call) { go('queue'); return; }
+  document.body.dataset.panel = r.panel;
+  $('#panels').replaceChildren(...panels.map(p => h('a', { href: '#' + p.panel_id, class: p.panel_id === r.panel ? 'panel on' : 'panel', 'data-panel': p.panel_id },
+    h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
+  $('#nav').replaceChildren(
+    ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text)),
+    call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
+      call.live ? [h('span', { class: 'live' }), 'On call ', h('b', { 'data-since': iso(call.pickedAt) }, ago(call.pickedAt))] : 'Open call') : '');
+  $('#status').replaceChildren(...Object.entries(AGENT).map(([v, text]) => h('button', {
+    class: 'st-' + v + (v === agentStatus ? ' on' : ''), 'aria-pressed': String(v === agentStatus), onclick: () => setStatus(v),
+  }, text)));
+  if (location.hash !== lastHash && r.view !== 'call') show(skeleton());
+  try {
+    const mem = await q(sb.from('members').select('user_id, name, status').eq('panel_id', r.panel));
+    people = Object.fromEntries(mem.map(x => [x.user_id, x.name || 'Unnamed']));
+    $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
+      ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
+    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView }[r.view] || queueView;
+    const el = await view(r);
+    if (id !== renderId) return; // a newer click won the race
+    const fresh = location.hash !== lastHash;
+    if (fresh) el.classList.add('enter'); // animate page changes, not the queue's refresh
+    lastHash = location.hash;
+    show(el);
+    document.title = `${r.view === 'call' ? (call?.live ? 'On call' : 'Call') : r.view === 'lead' ? 'Lead' : VIEWS[r.view] || 'Queue'} · Call Desk`;
+    // keep keyboard focus somewhere sensible when the clicked control disappears
+    if (focusNext) { const sel = focusNext; setTimeout(() => el.querySelector(sel)?.focus()); } // after the script's own input focus
+    else if (fresh) el.querySelector('h2')?.focus({ preventScroll: true });
+    focusNext = null;
+  } catch (e) { if (id === renderId) fail(e); }
+}
+
+// ---------- queue: my Call Now leads + my callbacks due, longest waiting first (admins hand out leads on the Leads page) ----------
+
+async function queueItems(panel) {
+  const soon = new Date(Date.now() + 15 * 60e3).toISOString();
+  const [leads, cbs] = await Promise.all([
+    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
+    q(sb.from('bookings').select('*').eq('panel_id', panel).eq('user_id', user.id).is('done_at', null).lte('starts_at', soon).order('starts_at').limit(100)),
+  ]);
+  return [
+    ...cbs.map(b => ({ type: 'Call Back', since: b.starts_at, name: b.name, phone: b.phone, note: b.notes, lead: b.lead_id ? { id: b.lead_id } : null, bookingId: b.id })),
+    ...leads.map(l => ({ type: 'Call Now', since: l.created_at, name: l.name, phone: l.phone, email: l.email, note: l.source, lead: l })),
+  ].sort((a, b) => new Date(a.since) - new Date(b.since));
+}
+
+function queueRow(it, i) {
+  const off = agentStatus !== 'available';
+  return h('div', { class: 'qrow' + (i === 0 ? ' next' : '') },
+    h('span', { class: 'qnum' }, '#' + (i + 1)),
+    h('div', { class: 'grow' },
+      h('div', { class: 'qname' }, it.name || it.phone || 'Unknown', i === 0 ? h('span', { class: 'nextup' }, 'Next up') : null),
+      h('div', { class: 'qmeta' },
+        h('span', { class: 'tag ' + (it.type === 'Call Back' ? 'cb' : 'lead') }, it.type),
+        h('span', { class: 'wait', 'data-since': it.since }, ago(it.since)),
+        it.name && it.phone ? h('span', {}, it.phone) : null,
+        it.note ? h('span', {}, it.note) : null)),
+    h('button', { class: 'qcall' + (i === 0 ? ' primary' : ''), disabled: off || !!call, 'aria-label': `Call ${it.name || it.phone || 'this lead'}`, onclick: () => begin('out', it) },
+      off ? `(${agentStatus})` : phoneIcon()));
+}
+
+async function queueView({ panel }) {
+  const items = await queueItems(panel);
+  return h('section', {},
+    head(['Call queue ', h('span', { class: 'count' }, items.length)],
+      h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
+    agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
+    items.length ? h('div', { class: 'list' }, items.map(queueRow)) : empty("You're all caught up. New leads and due call backs will appear here."),
+    h('p', { class: 'muted small hint' }, 'Take the top call: next up is always the top row.'));
+}
+
+// ---------- call screen: open → (Picked up) on call + recording → (End call) saved → wrap up ----------
+
+function begin(kind, it) {
+  const panel = route().panel, S = SCRIPTS[panel];
+  if (!S) return alert('No call script for this panel yet.');
+  call = { panel, kind, lead: it?.lead || null, bookingId: it?.bookingId || null,
+    name: it?.name || '', phone: it?.phone || '', email: it?.email || '', source: it?.note || '',
+    outcome: '', notes: '', cbAt: '', live: false, pickedAt: null, ended: false, reachedEnd: false, duration: 0,
+    rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null,
+    hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
+  go('call');
+}
+
+function noteRec(c, text) {
+  c.recNote = text;
+  const el = $('#recnote');
+  if (el && call === c) { el.textContent = text; el.hidden = false; }
+}
+
+// Browser recording of a Google Voice call: the Google Voice tab's audio (them) + the microphone (you). Chrome/Edge on a computer.
+async function startRecording(c) {
+  if (!navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder) return noteRec(c, 'Not recording. Recording needs Chrome or Edge on a computer.');
+  let tab;
+  try { tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, selfBrowserSurface: 'exclude' }); }
+  catch { return noteRec(c, 'Not recording. Tab sharing was cancelled.'); }
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+  if (call !== c || !c.live) { [tab, mic].forEach(s => s?.getTracks().forEach(t => t.stop())); return; } // call ended while choosing
+  const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
+  for (const s of [tab, mic]) if (s?.getAudioTracks().length) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(dest);
+  const chunks = [], rec = new MediaRecorder(dest.stream, { audioBitsPerSecond: 32000 });
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.start(5000);
+  c.rec = { rec, chunks, streams: [tab, mic], ctx };
+  const theirs = tab.getAudioTracks().length;
+  noteRec(c, !theirs ? '● Recording your voice only. Next time, tick “Share tab audio” to record theirs.'
+    : mic ? '● Recording. Say: “Just so you know, this call is recorded.”' : '● Recording their voice only. Allow the microphone to record yours.');
+}
+
+function stopRecording(c) {
+  const r = c?.rec;
+  if (!r) return Promise.resolve(null);
+  c.rec = null;
+  return new Promise(done => {
+    r.rec.onstop = () => {
+      r.streams.forEach(s => s?.getTracks().forEach(t => t.stop()));
+      r.ctx.close();
+      done(new Blob(r.chunks, { type: r.rec.mimeType || 'audio/webm' }));
+    };
+    r.rec.stop();
+  });
+}
+
+async function uploadRecording(c, blob) {
+  const type = blob.type.split(';')[0] || 'audio/webm';
+  const path = `${c.panel}/${user.id}/${crypto.randomUUID()}.${type.includes('mp4') ? 'm4a' : 'webm'}`;
+  const { error } = await sb.storage.from('recordings').upload(path, blob, { contentType: type });
+  if (error) throw error;
+  return path;
+}
+
+function pickup() {
+  const c = call;
+  c.live = true;
+  c.pickedAt = Date.now();
+  const recording = startRecording(c); // first, while the click still counts as a user gesture for the share prompt
+  focusNext = '.end';
+  render();
+  return recording;
+}
+
+// Ends the live call: logs it right away, then saves the recording to it. The wrap-up adds the outcome later.
+function hangup() {
+  const c = call;
+  if (!c?.live) return;
+  c.live = false;
+  c.ended = true;
+  c.duration = Math.round((Date.now() - c.pickedAt) / 1000);
+  const stopped = stopRecording(c);
+  focusNext = '#coach select';
+  render();
+  c.upload = (async () => {
+    c.callId = crypto.randomUUID();
+    const { error } = await sb.from('calls').insert({ id: c.callId, panel_id: c.panel, lead_id: c.lead?.id || null, kind: c.kind,
+      status: 'answered', duration_s: c.duration, name: c.name || null, phone: c.phone || null });
+    if (error) c.callId = null; // the wrap-up's Save will insert it instead
+    const blob = await stopped;
+    if (!blob?.size) return;
+    noteRec(c, 'Saving recording…');
+    try {
+      c.recPath = await uploadRecording(c, blob);
+      if (c.callId) await sb.from('calls').update({ recording_url: c.recPath }).eq('id', c.callId);
+      noteRec(c, '✓ Recording saved to Saved Call Recordings.');
+    } catch (e) {
+      c.recBlob = blob;
+      noteRec(c, `Recording didn't upload (${e.message}). It will retry when you save the call.`);
+    }
+  })();
+}
+
+async function discard() {
+  if (!confirm('Discard this call? Nothing will be saved.')) return;
+  const c = call;
+  call = null;
+  await stopRecording(c);
+  go('queue');
+}
+
+async function callView() {
+  const items = await queueItems(call.panel).catch(() => []);
+  const set = k => e => { call[k] = e.target.value; };
+  const state = call.live ? 'live' : call.ended ? 'ended' : 'ready';
+  return h('section', { class: 'oncall' },
+    h('div', { class: 'col' },
+      h('div', { class: 'card caller is-' + state },
+        h('div', { class: 'who' },
+          h('div', { class: 'avatar', 'aria-hidden': 'true' }, initials(call.name)),
+          h('div', { class: 'grow' },
+            h('input', { class: 'bare big', value: call.name, placeholder: 'Name', 'aria-label': 'Name', oninput: set('name') }),
+            h('input', { class: 'bare', value: call.phone, placeholder: 'Phone', type: 'tel', 'aria-label': 'Phone', oninput: set('phone') })),
+          null),
+        h('div', { class: 'callstate cs-' + state },
+          state === 'live' ? [h('span', { class: 'bars', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), 'On call']
+            : state === 'ended' ? '✓ Call ended' : 'Not connected yet',
+          h('b', state === 'live' ? { 'data-since': iso(call.pickedAt) } : {}, state === 'live' ? ago(call.pickedAt) : state === 'ended' ? clock(call.duration) : '0:00')),
+        call.email || call.source ? h('div', { class: 'muted small' }, [call.email, call.source].filter(Boolean).join(' · ')) : null,
+        h('div', { class: 'controls' },
+          h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
+          h('a', { class: 'ctl', href: gvoice(call.phone), target: '_blank', rel: 'noopener',
+            onclick: e => { if (!call.phone) e.preventDefault(); else e.currentTarget.href = gvoice(call.phone); } }, phoneIcon(), 'Google Voice'),
+          call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
+        state === 'ready' ? [
+          h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
+          h('p', { class: 'muted small' }, 'Tap when they answer. To record, pick the Google Voice tab and tick “Share tab audio”.'),
+        ] : null,
+        state === 'live' ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
+        h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
+      h('div', { class: 'card notes' },
+        label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
+    coachCard(),
+    h('aside', { class: 'card side-queue' },
+      h('div', { class: 'qhead' }, h('span', { class: 'live' }), 'Call queue ', h('span', { class: 'count' }, items.length)),
+      items.length ? items.map(queueRow) : h('p', { class: 'muted small pad' }, 'Queue is clear.')));
+}
+
+function coachCard() {
+  const S = SCRIPTS[call.panel], top = call.hist.at(-1), step = S.steps[top.id], n = call.hist.length;
+  const redraw = () => { const el = coachCard(); $('#coach').replaceWith(el); if (!el.querySelector('input')) el.querySelector('.quote')?.focus({ preventScroll: true }); };
+  const answered = (call.reachedEnd ? call.hist : call.hist.slice(0, -1)).filter(x => S.steps[x.id].k && x.a);
+
+  if (call.ended) return h('div', { class: 'card coach enter', id: 'coach' },
+    h('div', { class: 'coach-head' }, h('strong', {}, 'Wrap up')),
+    h('div', { class: 'say-card' }, h('div', { class: 'eyebrow' }, 'Say this'),
+      h('p', { class: 'quote' }, '“Thanks for your time. I’ll be in touch.”'),
+      h('div', { class: 'muted small' }, 'Pick an outcome. It moves the lead to the right tab.')),
+    wrapUp(answered),
+    call.pickedAt ? null : h('button', { class: 'link', onclick: () => { call.ended = call.reachedEnd = false; render(); } }, '← Back'));
+
+  const me = (panels.find(p => p.panel_id === call.panel)?.name || user.email.split('@')[0]).split(' ')[0];
+  const answer = (a, next, outcome) => {
+    top.a = a;
+    if (outcome) call.outcome = outcome;
+    if (next !== 'end') { call.hist.push({ id: next }); return redraw(); }
+    call.reachedEnd = true;
+    if (call.live) hangup(); else { call.ended = true; focusNext = '#coach select'; render(); }
+  };
+  let body;
+  if (step.input) {
+    const input = h('input', { placeholder: step.input, value: top.a || '', 'aria-label': step.k });
+    body = h('form', { class: 'choices', onsubmit: e => { e.preventDefault(); answer(input.value.trim(), step.next); } },
+      input, h('div', {}, h('button', { class: 'btn primary' }, 'Next step →')));
+    setTimeout(() => input.focus());
+  } else body = h('div', { class: 'choices' }, step.opts.map(([text, next, outcome]) =>
+    h('button', { class: 'choice', onclick: () => answer(text, next, outcome) }, text)));
+
+  return h('div', { class: 'card coach enter', id: 'coach' },
+    h('div', { class: 'coach-head' }, h('span', { class: 'live' }), h('strong', {}, 'Call script'),
+      h('span', { class: 'muted small' }, call.kind === 'in' ? 'Incoming' : 'Outgoing')),
+    h('div', { class: 'say-card' }, h('div', { class: 'eyebrow' }, 'Say this'),
+      h('p', { class: 'quote', tabindex: '-1' }, `“${step.say.replaceAll('{me}', me)}”`)),
+    h('div', { class: 'step' },
+      h('div', { class: 'step-head' }, h('span', { class: 'eyebrow' }, `STEP ${n}`), h('strong', {}, step.k || 'Explain'),
+        h('span', { class: 'segs', 'aria-hidden': 'true' }, Array.from({ length: Math.max(n, 7) }, (_, i) => h('i', { class: i < n ? 'on' : '' })))),
+      body,
+      answered.length ? h('div', { class: 'covered' }, `✓ ${answered.length} covered · `, answered.map(x => `${S.steps[x.id].k}: ${x.a}`).join(' · ')) : null),
+    n > 1 ? h('button', { class: 'link', onclick: () => { call.hist.pop(); redraw(); } }, '← Back') : null,
+    S.faq.length ? h('details', { class: 'faq' }, h('summary', {}, 'If they ask…'),
+      S.faq.map(([qq, a]) => h('div', {}, h('strong', {}, qq), h('p', {}, a)))) : null);
+}
+
+function wrapUp(answered) {
+  const S = SCRIPTS[call.panel];
+  const cb = h('input', { type: 'datetime-local', value: call.cbAt, required: call.outcome === 'Call back later', oninput: e => { call.cbAt = e.target.value; } });
+  const outcome = h('select', { required: true, onchange: e => { call.outcome = e.target.value; cb.required = call.outcome === 'Call back later'; } },
+    h('option', { value: '' }, 'Choose…'), S.outcomes.map(o => h('option', { selected: o === call.outcome }, o)));
+  return h('form', { class: 'form', onsubmit: async e => {
+    e.preventDefault();
+    const form = e.target, c = call, at = c.cbAt ? new Date(c.cbAt).toISOString() : null, leadId = c.lead?.id || null;
+    if (c.upload) await c.upload; // the End call upload may still be running
+    if (c.recBlob) {
+      try { c.recPath = await uploadRecording(c, c.recBlob); c.recBlob = null; }
+      catch (err) { form.querySelector('.form-error')?.remove(); form.append(h('p', { class: 'form-error', role: 'alert' }, `Recording didn't upload (${err.message}). Check your connection and save again.`)); return; }
+    }
+    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, recording_url: c.recPath,
+      answers: answered.map(x => ({ q: S.steps[x.id].k, a: x.a })),
+      status: c.pickedAt ? 'answered' : c.outcome === 'Left voicemail' ? 'voicemail' : 'no answer' };
+    // callId: already logged at End call; saved: stops a retry from logging twice if only the booking failed
+    const ok = c.callId ? await save(form, sb.from('calls').update(fields).eq('id', c.callId))
+      : c.saved || (c.saved = await save(form, sb.from('calls').insert({ panel_id: c.panel, lead_id: leadId, kind: c.kind, duration_s: c.duration, ...fields })));
+    if (!ok) return;
+    if (at && !c.booked) {
+      c.booked = await save(form, sb.from('bookings').insert({
+        panel_id: c.panel, lead_id: leadId, starts_at: at, name: c.name, phone: c.phone, notes: 'Call back', source: 'callback',
+      }));
+      if (!c.booked) return;
+    }
+    // best effort: the call itself is already saved
+    if (c.bookingId) await sb.from('bookings').update({ done_at: new Date().toISOString() }).eq('id', c.bookingId);
+    if (leadId) await sb.from('leads').update({ status: OUTCOME_STATUS[c.outcome] || 'in_progress' }).eq('id', leadId);
+    call = null;
+    toast(leadId ? `Call saved · moved to ${STATUSES[OUTCOME_STATUS[c.outcome] || 'in_progress']}` : 'Call saved');
+    go('queue');
+  } },
+    label('Outcome', outcome, true), label('Call back at', cb),
+    h('div', {}, h('button', { class: 'btn primary' }, 'Save call')));
+}
+
+// ---------- leads, split by tag ----------
+
+async function leadsView({ panel, id }) {
+  const tab = id in STATUSES ? id : 'call_now';
+  const [leads, cbs] = await Promise.all([
+    q(sb.from('leads').select('*').eq('panel_id', panel).order('created_at', { ascending: false }).limit(500)),
+    q(sb.from('bookings').select('lead_id, starts_at').eq('panel_id', panel).is('done_at', null).order('starts_at')),
+  ]);
+  const nextCall = {};
+  cbs.forEach(b => { if (b.lead_id && !nextCall[b.lead_id]) nextCall[b.lead_id] = b.starts_at; });
+  const counts = {};
+  leads.forEach(l => { const k = statusOf(l.status); counts[k] = (counts[k] || 0) + 1; });
+  const shown = leads.filter(l => statusOf(l.status) === tab);
+  return h('section', {},
+    head('Leads', h('button', { class: 'btn', onclick: () => $('#add-lead').toggleAttribute('hidden') }, '+ Add lead')),
+    h('form', { id: 'add-lead', class: 'card form', hidden: true, onsubmit: async e => {
+      e.preventDefault();
+      const f = new FormData(e.target), notes = f.get('notes');
+      const ok = await save(e.target, sb.from('leads').insert({
+        panel_id: panel, assigned_to: isAdmin() ? f.get('assigned_to') || null : user.id, source: 'Added by hand', status: 'call_now',
+        name: f.get('name'), phone: f.get('phone'), email: f.get('email'), details: notes ? { Notes: notes } : {},
+      }));
+      if (ok) { toast('Lead added'); render(); }
+    } },
+      h('div', { class: 'grid2' }, field('Name', 'name', { required: true }), field('Phone', 'phone', { type: 'tel' }),
+        field('Email', 'email', { type: 'email' }), field('Notes', 'notes'),
+        isAdmin() ? label('Send to', h('select', { name: 'assigned_to' }, [['', 'Unassigned (send later)'], ...Object.entries(people)].map(([v, t]) => h('option', { value: v }, t)))) : null),
+      h('div', {}, h('button', { class: 'btn primary' }, 'Save lead'))),
+    h('nav', { class: 'tabs', 'aria-label': 'Lead tags' }, Object.entries(STATUSES).map(([k, text]) =>
+      h('a', { href: `#${panel}/leads/${k}`, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null },
+        k === 'dead' ? 'Dead Leads' : text, h('span', { class: 'n' }, counts[k] || 0)))),
+    shown.length ? h('div', { class: 'list' }, shown.map(l => h('div', { class: 'row' },
+      h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(l.name)),
+      h('a', { class: 'grow plain', href: `#${panel}/lead/${l.id}` }, h('strong', {}, l.name || l.phone || 'No name'),
+        h('div', { class: 'muted small' }, [l.phone, l.source].filter(Boolean).join(' · ')),
+        nextCall[l.id] ? h('div', { class: 'small accent' }, 'Call back ', when(nextCall[l.id])) : null),
+      isAdmin() ? h('label', { class: 'assign' }, h('span', { class: 'sr' }, 'Send to'), select([['', 'Unassigned'], ...Object.entries(people)], l.assigned_to, async v => {
+        const { error } = await sb.from('leads').update({ assigned_to: v || null }).eq('id', l.id);
+        if (error) alert(error.message); else { toast(v ? `Sent to ${people[v]}` : 'Lead unassigned'); render(); }
+      })) : null,
+      h('span', { class: 'muted small right' }, when(l.created_at)))))
+      : empty(tab === 'call_now' ? 'No leads waiting for a first call.' : `No ${tab === 'dead' ? 'dead leads' : STATUSES[tab]} leads.`));
+}
+
+async function leadView({ panel, id }) {
+  const [lead] = await q(sb.from('leads').select('*').eq('id', id));
+  if (!lead) return empty('Lead not found.');
+  const [calls, bookings] = await Promise.all([
+    q(sb.from('calls').select('*').eq('lead_id', id).order('created_at', { ascending: false })),
+    q(sb.from('bookings').select('*').eq('lead_id', id).order('starts_at')),
+  ]);
+  const update = async patch => {
+    const { error } = await sb.from('leads').update(patch).eq('id', id);
+    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'Saved'); render(); }
+  };
+  return h('section', {},
+    h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
+    head(lead.name || lead.phone || 'Lead',
+      h('button', { class: 'btn primary', disabled: !!call,
+        onclick: () => begin('out', { lead, name: lead.name, phone: lead.phone, email: lead.email, note: lead.source }) }, phoneIcon(), 'Call now')),
+    h('div', { class: 'card kv' },
+      kv('Phone', lead.phone), kv('Email', lead.email), kv('Source', lead.source), kv('Added', when(lead.created_at)),
+      Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
+      h('label', { class: 'kv-row' }, h('span', {}, 'Tag'), select(Object.entries(STATUSES), statusOf(lead.status), v => update({ status: v }))),
+      isAdmin() ? h('label', { class: 'kv-row' }, h('span', {}, 'Assigned to'),
+        select([['', 'Unassigned'], ...Object.entries(people)], lead.assigned_to, v => update({ assigned_to: v || null }))) : null),
+    h('h3', {}, 'Calls'), calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : h('p', { class: 'muted' }, 'No calls yet.'),
+    h('h3', {}, 'Bookings'), bookings.length ? h('div', { class: 'list' }, bookings.map(b => bookingRow(b, true))) : h('p', { class: 'muted' }, 'Nothing booked.'));
+}
+
+// ---------- calls + recordings ----------
+
+function player(c) {
+  return h('div', { class: 'player' }, h('button', { class: 'btn small', onclick: async e => {
+    const box = e.currentTarget.parentElement;
+    const { data, error } = await sb.storage.from('recordings').createSignedUrl(c.recording_url, 3600);
+    if (error) return alert(error.message);
+    box.replaceChildren(h('audio', { controls: true, autoplay: true, src: data.signedUrl }));
+  } }, '▶ Play recording'));
+}
+
+function callRow(c) {
+  return h('div', { class: 'row top' },
+    h('span', { class: 'badge ' + c.kind }, { in: '↙ In', out: '↗ Out', ai: '✦ AI' }[c.kind]),
+    h('div', { class: 'grow' },
+      nameLink(c), c.outcome ? h('span', { class: 'muted' }, ' · ', c.outcome) : null,
+      c.answers?.length ? h('div', { class: 'muted small' }, c.answers.map(a => `${a.q}: ${a.a}`).join(' · ')) : null,
+      c.notes ? h('div', { class: 'small' }, c.notes) : null,
+      c.summary ? h('div', { class: 'small' }, c.summary) : null,
+      c.callback_at ? h('div', { class: 'small accent' }, 'Call back ', when(c.callback_at)) : null,
+      c.recording_url ? player(c) : null),
+    h('div', { class: 'muted small right' }, when(c.created_at),
+      c.duration_s ? h('div', {}, clock(c.duration_s)) : null,
+      isAdmin() && people[c.user_id] ? h('div', {}, people[c.user_id]) : null));
+}
+
+async function callsView({ panel }) {
+  const calls = await q(sb.from('calls').select('*').eq('panel_id', panel).order('created_at', { ascending: false }).limit(300));
+  return h('section', {},
+    head('Calls', h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
+    calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : empty('No calls yet. Saved calls appear here.'));
+}
+
+async function recordingsView({ panel }) {
+  const rows = await q(sb.from('calls').select('*').eq('panel_id', panel).not('recording_url', 'is', null).order('created_at', { ascending: false }).limit(200));
+  return h('section', {},
+    head(['Saved Call Recordings ', h('span', { class: 'count' }, rows.length)]),
+    rows.length ? h('div', { class: 'list' }, rows.map(callRow))
+      : empty('No recordings yet. Tap “They answered” when a call connects; the recording appears here after End call.'));
+}
+
+// ---------- bookings ----------
+
+function bookingRow(b, withDate) {
+  const cancel = async () => {
+    if (!confirm(`Cancel the booking with ${b.name || 'this person'}?`)) return;
+    const { error } = await sb.from('bookings').delete().eq('id', b.id);
+    if (error) alert(error.message); else { toast('Booking cancelled'); render(); }
+  };
+  return h('div', { class: 'row' + (b.done_at ? ' done' : '') },
+    h('div', { class: withDate ? 'time wide' : 'time' }, withDate ? when(b.starts_at) : new Date(b.starts_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+    h('div', { class: 'grow' }, nameLink(b), h('div', { class: 'muted small' }, [b.phone, b.notes].filter(Boolean).join(' · '))),
+    b.done_at ? h('span', { class: 'pill s-won' }, 'done') : b.source !== 'manual' ? h('span', { class: 'pill' }, { callback: 'Call back', ai: 'AI' }[b.source] || b.source) : null,
+    isAdmin() && people[b.user_id] ? h('span', { class: 'muted small' }, people[b.user_id]) : null,
+    b.phone && !b.done_at ? h('a', { class: 'btn small', href: tel(b.phone) }, 'Call') : null,
+    b.done_at ? null : h('button', { class: 'btn small ghost', onclick: cancel }, 'Cancel'));
+}
+
+async function bookingsView({ panel }) {
+  const since = new Date(Date.now() - 12 * 3600e3).toISOString();
+  const rows = await q(sb.from('bookings').select('*').eq('panel_id', panel).is('done_at', null).gte('starts_at', since).order('starts_at'));
+  let day = '';
+  const items = rows.flatMap(b => {
+    const d = new Date(b.starts_at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    const out = d === day ? [] : [h('div', { class: 'day' }, d)];
+    day = d;
+    return [...out, bookingRow(b)];
+  });
+  return h('section', {},
+    head('Bookings', h('button', { class: 'btn', onclick: () => $('#add-booking').toggleAttribute('hidden') }, '+ Add booking')),
+    h('form', { id: 'add-booking', class: 'card form', hidden: true, onsubmit: async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const ok = await save(e.target, sb.from('bookings').insert({
+        panel_id: panel, name: f.get('name'), phone: f.get('phone'), notes: f.get('notes'),
+        starts_at: new Date(f.get('starts_at')).toISOString(),
+      }));
+      if (ok) { toast('Booking added'); render(); }
+    } },
+      h('div', { class: 'grid2' }, field('Name', 'name', { required: true }), field('Phone', 'phone', { type: 'tel' }),
+        field('When', 'starts_at', { type: 'datetime-local', required: true }), field('Notes', 'notes')),
+      h('div', {}, h('button', { class: 'btn primary' }, 'Save booking'))),
+    rows.length ? h('div', { class: 'list' }, items) : empty('Nothing booked yet.'));
+}
