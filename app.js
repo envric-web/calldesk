@@ -1157,10 +1157,10 @@ function phoneLine(s) {
 function messageEditor(s, panel) {
   const save = async e => {
     e.preventDefault();
-    const text = new FormData(e.target).get('text').trim();
-    const { data, error } = await sb.from('panels').update({ ivr_text: text || null }).eq('id', panel).select('id');
-    if (error || !data?.length) return alert(`Couldn't save the message${error ? ': ' + error.message : ' (admins only)'}.`);
-    toast('Message saved: press-1 calls and IVR First use it now');
+    const f = new FormData(e.target), from = f.get('from').trim(), text = f.get('text').trim();
+    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_text: text || null }).eq('id', panel).select('id');
+    if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
+    toast('Saved: press-1 calls and IVR First use it now');
     render();
   };
   if (!isOwner()) return h('div', { class: 'card press1-msg' }, // other admins see the message but can't change it
@@ -1168,14 +1168,16 @@ function messageEditor(s, panel) {
     s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
     h('p', { class: 'quote' }, s.text || s.defaultText || '…'),
     s.end ? h('p', { class: 'muted' }, `${s.end}”`) : null,
-    h('p', { class: 'muted small' }, 'Only the owner account can change this message.'));
+    h('p', { class: 'muted small' }, 'Only the owner account can change this.'));
+  const saysFrom = s.from || s.fromPlaceholder || '…';
   return h('form', { class: 'card press1-msg', onsubmit: save },
     h('div', { class: 'eyebrow' }, 'What they hear'),
-    s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
+    label('Who the call is from', h('input', { name: 'from', maxlength: 120, placeholder: s.fromPlaceholder || '', value: s.from || '' })),
+    h('p', { class: 'muted small' }, `Said first as: “This is an automated call from ${saysFrom}. Press 9 at any time to stop these calls.” Use your real business name.`),
     label('Your message', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
-    s.end ? h('p', { class: 'muted' }, `${s.end}”`) : null,
-    h('p', { class: 'muted small' }, 'Write anything you like in the box (up to 400 characters, about 25 seconds). The start and end are always said, because the law requires saying who is calling and how to stop the calls. Press 1 puts them in the live queue; press 9 marks them do-not-call. IVR First calls use this message too.'),
-    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save message')));
+    s.end ? h('p', { class: 'muted small' }, `Then: “${s.end}”`) : null,
+    h('p', { class: 'muted small' }, 'You write the "from" line and the message. The "automated call from…", "press 9 to stop" and "press 1 to talk" wording is always included, because the law requires saying who is calling and how to opt out.'),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
 
 async function press1View({ panel }) {
