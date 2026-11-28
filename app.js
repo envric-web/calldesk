@@ -69,6 +69,8 @@ const go = (view, id) => { location.hash = [route().panel, view, id].filter(Bool
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
 const needsGv = () => !phoneReady && !myGv.gv_number; // no business line connected and no Google Voice of their own yet
+// a computer without Google Voice (e.g. outside the US, where Google Voice can't be set up): calls happen on their own phone, nothing to record here
+const onOwnPhone = () => needsGv() && !!navigator.mediaDevices?.getDisplayMedia;
 const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
@@ -319,7 +321,7 @@ async function queueView({ panel }) {
     head(['Call queue ', h('span', { class: 'count' }, items.length)],
       h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
     agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
-    needsGv() ? h('div', { class: 'notice' }, 'Connect your Google Voice before you make calls. ', h('a', { href: `#${panel}/phone` }, 'Connect it on My phone')) : null,
+    needsGv() ? h('div', { class: 'notice' }, 'No Google Voice connected, so calls go to your own phone. ', h('a', { href: `#${panel}/phone` }, 'Connect Google Voice on My phone (US only)')) : null,
     h('form', { class: 'manual card', onsubmit: e => {
       e.preventDefault();
       const v = e.target.num.value.trim();
@@ -335,10 +337,6 @@ async function queueView({ panel }) {
 // ---------- call screen: open → (Picked up) on call + recording → (End call) saved → wrap up ----------
 
 function begin(kind, it) {
-  if (kind === 'out' && it?.phone && !it.pick && needsGv() && navigator.mediaDevices?.getDisplayMedia) { // computers call from the person's own Google Voice; phones use their dialer
-    toast('Connect your Google Voice first');
-    return go('phone');
-  }
   const panel = route().panel, S = scriptFor(panel);
   call = { panel, kind, lead: it?.lead || null, bookingId: it?.bookingId || null,
     name: it?.name || '', phone: it?.phone || '', email: it?.email || '', source: it?.note || '',
@@ -351,9 +349,11 @@ function begin(kind, it) {
     connectPhone(c, it?.pick ? { pick: it.pick } : { To: e164(c.phone), mode: it?.mode || 'direct' });
     return;
   }
-  startRecording(c); // first, while the click still counts as a gesture for the share prompt
+  const ownPhone = onOwnPhone();
+  if (!ownPhone) startRecording(c); // first, while the click still counts as a gesture for the share prompt
   if (kind === 'out' && c.phone) {
-    if (navigator.mediaDevices?.getDisplayMedia) window.open(gvoice(c.phone), 'gvoice'); // opens or reuses one Google Voice tab, number filled in
+    if (ownPhone) { dial(c.phone); toast(`Call ${c.phone} from your phone`); } // Windows Phone Link or another phone app can take it
+    else if (navigator.mediaDevices?.getDisplayMedia) window.open(gvoice(c.phone), 'gvoice'); // opens or reuses one Google Voice tab, number filled in
     else dial(c.phone); // phones: the dialer
   }
   go('call');
@@ -734,7 +734,7 @@ function pickup() {
   const c = call;
   c.live = true;
   c.pickedAt = Date.now();
-  const recording = c.rec ? null : startRecording(c); // normally already recording since Call now; this retries in the same click
+  const recording = c.rec || onOwnPhone() ? null : startRecording(c); // normally already recording since Call now; this retries in the same click
   focusNext = '.end';
   render();
   return Promise.resolve(recording).then(() => startAI(c));
@@ -800,12 +800,13 @@ async function callView() {
         call.tw ? phoneControls(call) : null,
         call.tw ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
-          h('a', { class: 'ctl', href: gvoice(call.phone), target: 'gvoice',
+          onOwnPhone() ? null : h('a', { class: 'ctl', href: gvoice(call.phone), target: 'gvoice',
             onclick: e => { if (!call.phone) e.preventDefault(); else e.currentTarget.href = gvoice(call.phone); } }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
         state === 'ready' && !call.tw ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
-          h('p', { class: 'muted small' }, 'Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.'),
+          h('p', { class: 'muted small' }, onOwnPhone() ? 'Call them from your phone, tap this when they answer, and take notes here.'
+            : 'Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.'),
         ] : null,
         state === 'live' && !call.tw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
@@ -1129,6 +1130,7 @@ async function phoneView() {
           h('li', {}, 'Pick a free number (try 216 first, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'),
           h('li', {}, 'Type that number and Gmail below and click Connect.')),
         form,
+        h('p', { class: 'muted small' }, 'Outside the US? Google only lets people in the US set up Google Voice (it says “not supported in your country”). Skip this: Call buttons open your own phone’s dialer instead (on a Windows PC, Phone Link can place the call on your phone).'),
       ]),
     phoneReady ? h('p', { class: 'muted small' }, 'The business phone line is connected, so calls from Call Desk go through it. Google Voice is your backup.') : null);
 }
