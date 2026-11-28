@@ -906,7 +906,7 @@ const CSV_EMAIL = ['email', 'e-mail', 'email address', 'mail'];
 function parseCSV(text) {
   const rows = [];
   let row = [], field = '', q = false;
-  text = text.replace(/\r\n?/g, '\n');
+  text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n'); // drop Excel's UTF-8 marker so the first column title still matches
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q) {
