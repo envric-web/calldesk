@@ -1153,18 +1153,19 @@ function phoneLine(s) {
     s.configured ? [h('p', {}, `Connected: ${s.number}`), h('details', {}, h('summary', { class: 'muted small' }, 'Switch Twilio account'), fields)] : fields);
 }
 
-// The section's own press-1 words (panels.ivr_from, ivr_start, ivr_text, ivr_end). The server always adds "Press 9 to stop" after the opening.
+// The section's own press-1 words (panels.ivr_from, ivr_start, ivr_text, ivr_end, ivr_callback). The server always adds "Press 9 to stop" after the opening.
 const openingFor = name => `Hi, this is an automated call from ${name}.`; // same as defaultStart in the functions' logic.ts
 function messageEditor(s, panel) {
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), from = f.get('from').trim(), start = f.get('start').trim(), text = f.get('text').trim(), end = f.get('end').trim();
+    const f = new FormData(e.target), from = f.get('from').trim(), start = f.get('start').trim(), text = f.get('text').trim(), end = f.get('end').trim(), callback = f.get('callback').trim();
     const name = from || s.fromPlaceholder || '';
     // the law requires naming who is calling; the server also falls back to the default opening if the name is missing
     if (start && !start.toLowerCase().includes(name.toLowerCase())) return alert(`Your opening has to include your business name ("${name}") so people know who is calling. Add it to the opening, or change the "Who the call is from" box to match.`);
     // pressing 1 is the only way through, so a last line that never says it strands the caller
     if (end && !/\b(1|one)\b/i.test(end) && !confirm('Your last line doesn\'t mention pressing 1, and pressing 1 is how they reach you. Save anyway?')) return;
-    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: start || null, ivr_text: text || null, ivr_end: end || null }).eq('id', panel).select('id');
+    if (callback && !/^\+\d{10,15}$/.test(e164(callback))) return alert('That call-back number doesn\'t look like a phone number. Use 10 digits, like (216) 555-0123.');
+    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: start || null, ivr_text: text || null, ivr_end: end || null, ivr_callback: callback ? e164(callback) : null }).eq('id', panel).select('id');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
     toast('Saved: press-1 calls and IVR First use it now');
     render();
@@ -1185,7 +1186,9 @@ function messageEditor(s, panel) {
     h('p', { class: 'muted small' }, 'Must include the business name above. Right after it, the call always says “Press 9 at any time to stop these calls.” The law requires naming who is calling and a way to stop, so that line can\'t be removed. Keep the opening short so the press 9 line comes quickly.'),
     label('Your message', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
-    h('p', { class: 'muted small' }, 'Tell them to press 1: that key connects them. Leave any box blank to use the default shown in it.'),
+    h('p', { class: 'muted small' }, 'Tell them to press 1: that key connects them.'),
+    label('Call-back number', h('input', { name: 'callback', type: 'tel', maxlength: 30, placeholder: s.defaultCallback || 'Your Twilio number, once connected', value: s.callback || '' })),
+    h('p', { class: 'muted small' }, 'A number that reaches this business. The law requires the call to say it, so it is read out right before the last line. Leave any box blank to use the default shown in it.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
 
