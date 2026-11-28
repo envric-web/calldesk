@@ -1091,6 +1091,25 @@ function phoneLine(s) {
     s.configured ? [h('p', {}, `Connected: ${s.number}`), h('details', {}, h('summary', { class: 'muted small' }, 'Switch Twilio account'), fields)] : fields);
 }
 
+// The business's own press-1 words (panels.ivr_text). The server adds the fixed start (who is calling, press 9) and end (press 1).
+function messageEditor(s, panel) {
+  const save = async e => {
+    e.preventDefault();
+    const text = new FormData(e.target).get('text').trim();
+    const { data, error } = await sb.from('panels').update({ ivr_text: text || null }).eq('id', panel).select('id');
+    if (error || !data?.length) return alert(`Couldn't save the message${error ? ': ' + error.message : ' (admins only)'}.`);
+    toast('Message saved: press-1 calls and IVR First use it now');
+    render();
+  };
+  return h('form', { class: 'card press1-msg', onsubmit: save },
+    h('div', { class: 'eyebrow' }, 'What they hear'),
+    s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
+    label('Your message', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
+    s.end ? h('p', { class: 'muted' }, `${s.end}”`) : null,
+    h('p', { class: 'muted small' }, 'Write anything you like in the box (up to 400 characters, about 25 seconds). The start and end are always said, because the law requires saying who is calling and how to stop the calls. Press 1 puts them in the live queue; press 9 marks them do-not-call. IVR First calls use this message too.'),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save message')));
+}
+
 async function press1View({ panel }) {
   if (!isAdmin()) return empty('Only admins can run press-1 calls.');
   const [res, calls] = await Promise.all([
@@ -1119,9 +1138,7 @@ async function press1View({ panel }) {
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls`, 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
     phoneLine(s),
-    h('div', { class: 'card press1-msg' }, h('div', { class: 'eyebrow' }, 'What they hear'),
-      h('p', { class: 'quote' }, `“${s.message || '…'}”`),
-      h('p', { class: 'muted small' }, 'Press 1 puts them in the live queue, where an Available agent picks them up in the app (recorded). Press 9 marks them do-not-call. Each click calls one lead per Available agent, so nobody waits long.')),
+    messageEditor(s, panel),
     h('h3', {}, 'Recent press-1 calls'),
     calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : empty('No press-1 calls yet.'));
 }
