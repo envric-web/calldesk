@@ -176,6 +176,7 @@ $('#login-form').addEventListener('submit', async e => {
 
 $('#logout').addEventListener('click', () => {
   if (call && !confirm("Log out? The open call won't be saved.")) return;
+  stopAI();
   if (call) stopRecording(call);
   endShare();
   call = null;
@@ -313,7 +314,7 @@ function begin(kind, it) {
   call = { panel, kind, lead: it?.lead || null, bookingId: it?.bookingId || null,
     name: it?.name || '', phone: it?.phone || '', email: it?.email || '', source: it?.note || '',
     outcome: '', notes: '', cbAt: '', live: false, pickedAt: null, ended: false, reachedEnd: false, duration: 0,
-    rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null,
+    rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null, lines: [], cards: [], aiNote: '',
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
   const c = call;
   startRecording(c); // first, while the click still counts as a gesture for the share prompt
@@ -383,6 +384,93 @@ async function uploadRecording(c, blob) {
   return path;
 }
 
+// ---------- AI assistant: every ~20 s of a live call, the audio goes to the `coach` Edge Function (Google Gemini) ----------
+
+const AI_EVERY = 20000;
+const AI_LABEL = { say: 'Say this', ask: 'Ask', option: 'Option', link: 'Look up', warning: 'Heads up' };
+let ai = null;
+
+const joinFloat = parts => { const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+const rms = f => Math.sqrt(f.reduce((s, x) => s + x * x, 0) / (f.length || 1));
+// 16-bit mono WAV, base64: a format Gemini accepts (Chrome can't record one directly)
+function wavBase64(f32, rate) {
+  const buf = new ArrayBuffer(44 + f32.length * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + f32.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, f32.length * 2, true);
+  for (let i = 0; i < f32.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, f32[i])) * 0x7fff, true);
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function startAI(c) {
+  if (ai || !shared || call !== c || !c.live) return;
+  const ctx = new AudioContext({ sampleRate: 16000 }), proc = ctx.createScriptProcessor(4096, 1, 1), buf = [];
+  for (const s of [shared.tab, shared.mic]) if (s?.getAudioTracks().length) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(proc);
+  proc.onaudioprocess = e => buf.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  proc.connect(ctx.destination); // a processor only runs when connected; it outputs silence
+  ai = { c, ctx, proc, buf, busy: false, timer: setInterval(sendAI, AI_EVERY) };
+  c.aiNote = 'Listening…';
+  drawAI();
+}
+
+function stopAI() {
+  if (!ai) return;
+  clearInterval(ai.timer);
+  ai.proc.disconnect();
+  ai.ctx.close();
+  ai = null;
+}
+
+async function sendAI() {
+  const a = ai;
+  if (!a || a.busy || a.c !== call) return;
+  const pcm = joinFloat(a.buf.splice(0));
+  if (rms(pcm) < 0.003) return; // silence: skip, to save the free quota
+  const c = a.c, step = scriptFor(c.panel).steps[c.hist.at(-1)?.id];
+  a.busy = true;
+  const { data, error } = await sb.functions.invoke('coach', { body: {
+    panel: c.panel, audio: wavBase64(pcm, 16000), step: (step?.say || '').replaceAll('{me}', 'the rep'),
+    transcript: c.lines.map(l => `${l.who}: ${l.text}`).join('\n'), lead: [c.name, c.source].filter(Boolean).join(' · '),
+  } });
+  a.busy = false;
+  if (error) {
+    const body = await error.context?.json?.().catch(() => null);
+    if (body?.error === 'missing_key') { c.aiNote = 'Off: an admin needs to add the Gemini key in Supabase.'; stopAI(); }
+    else c.aiNote = error.context?.status === 502 ? 'Busy (free limit reached). Trying again shortly.' : `Not available right now (${body?.error || error.message}).`;
+  } else {
+    c.lines.push(...(data?.lines || []));
+    if (data?.cards?.length) c.cards = data.cards;
+    c.aiNote = 'Listening…';
+  }
+  drawAI();
+}
+
+function aiCard() {
+  const c = call;
+  return h('div', { class: 'card ai', id: 'ai' },
+    h('div', { class: 'coach-head' }, h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), h('strong', {}, 'AI assistant'),
+      h('span', { class: 'muted small', role: 'status' }, c.aiNote || (c.live ? 'Starting…' : 'Starts when they answer · uses Google Gemini'))),
+    c.cards.length ? h('div', { class: 'ai-cards' }, c.cards.map(k => h('div', { class: 'ai-card k-' + k.kind },
+      h('span', { class: 'eyebrow' }, AI_LABEL[k.kind] || k.kind),
+      k.kind === 'link' && /^https:\/\/[^\s]+$/.test(k.url || '') // only plain https links from the AI
+        ? h('a', { href: k.url, target: '_blank', rel: 'noopener noreferrer' }, k.text, ' ↗') : h('p', {}, k.text)))) : null,
+    c.lines.length ? h('details', { class: 'transcript', open: true }, h('summary', {}, `Live transcript (${c.lines.length})`),
+      h('div', { class: 'lines' }, c.lines.slice(-40).map(l => h('p', { class: 'line ' + l.who }, h('b', {}, l.who === 'rep' ? 'You' : 'Them'), l.text)))) : null);
+}
+
+function drawAI() {
+  const el = $('#ai');
+  if (!el || !call) return;
+  const next = aiCard();
+  el.replaceWith(next);
+  const lines = next.querySelector('.lines');
+  if (lines) lines.scrollTop = lines.scrollHeight;
+}
+
 function pickup() {
   const c = call;
   c.live = true;
@@ -390,7 +478,7 @@ function pickup() {
   const recording = c.rec ? null : startRecording(c); // normally already recording since Call now; this retries in the same click
   focusNext = '.end';
   render();
-  return recording;
+  return Promise.resolve(recording).then(() => startAI(c));
 }
 
 // Ends the live call: logs it right away, then saves the recording to it. The wrap-up adds the outcome later.
@@ -400,6 +488,7 @@ function hangup() {
   c.live = false;
   c.ended = true;
   c.duration = Math.round((Date.now() - c.pickedAt) / 1000);
+  stopAI();
   const stopped = stopRecording(c);
   focusNext = '#coach input[name=outcome]';
   render();
@@ -426,6 +515,7 @@ async function discard() {
   if (!confirm('Discard this call? Nothing will be saved.')) return;
   const c = call;
   call = null;
+  stopAI();
   await stopRecording(c);
   go('queue');
 }
@@ -461,7 +551,7 @@ async function callView() {
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
       h('div', { class: 'card notes' },
         label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
-    coachCard(),
+    h('div', { class: 'col' }, aiCard(), coachCard()),
     h('aside', { class: 'card side-queue' },
       h('div', { class: 'qhead' }, h('span', { class: 'live' }), 'Call queue ', h('span', { class: 'count' }, items.length)),
       items.length ? items.map(queueRow) : h('p', { class: 'muted small pad' }, 'Queue is clear.')));
@@ -534,6 +624,7 @@ function wrapUp(answered) {
       catch (err) { form.querySelector('.form-error')?.remove(); form.append(h('p', { class: 'form-error', role: 'alert' }, `Recording didn't upload (${err.message}). Check your connection and save again.`)); return; }
     }
     const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, recording_url: c.recPath,
+      transcript: c.lines.map(l => `${l.who === 'rep' ? 'Rep' : 'Customer'}: ${l.text}`).join('\n') || null,
       answers: answered.map(x => ({ q: S.steps[x.id].k, a: x.a })),
       status: c.pickedAt ? 'answered' : c.outcome === 'Left voicemail' ? 'voicemail' : 'no answer' };
     // callId: already logged at End call; saved: stops a retry from logging twice if only the booking failed
