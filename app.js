@@ -144,6 +144,7 @@ function showLogin() {
 $('#mode-toggle').addEventListener('click', () => {
   signup = !signup;
   $('#name-field').hidden = !signup;
+  $('#role-field').hidden = !signup;
   $('#su-name').required = signup;
   $('#password').autocomplete = signup ? 'new-password' : 'current-password';
   $('#password').minLength = signup ? 8 : 0;
@@ -166,7 +167,7 @@ $('#login-form').addEventListener('submit', async e => {
   btn.disabled = true;
   $('#login-error').textContent = $('#login-note').textContent = '';
   if (signup) {
-    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name: $('#su-name').value.trim() } } });
+    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name: $('#su-name').value.trim(), panel: $('#su-role').value } } });
     if (error) $('#login-error').textContent = SIGNUP_ERRORS[error.message] || error.message;
     else if (!data.session) $('#login-note').textContent = 'Account created. Check your email to confirm it, then log in.';
   } else {
@@ -1015,11 +1016,13 @@ async function recordingsView({ panel }) {
 async function teamView({ panel }) {
   if (!isAdmin()) return empty('Only admins can manage the team.');
   const [profiles, mem] = await Promise.all([
-    q(sb.from('profiles').select('id, email, name, created_at').order('created_at', { ascending: false })),
+    q(sb.from('profiles').select('id, email, name, created_at, requested_panel').order('created_at', { ascending: false })),
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
-  const waiting = profiles.filter(p => !inPanel.has(p.id));
+  const SECTION = { betteridge: 'Watch leads', highline: 'Website leads', support: 'Customer support' };
+  // people who chose this section at sign-up, plus older accounts that chose nothing
+  const waiting = profiles.filter(p => !inPanel.has(p.id) && (p.requested_panel === panel || !p.requested_panel));
   const panelName = membership().panels.name;
   const act = async (promise, msg) => { const { error } = await promise; if (error) alert(error.message); else { toast(msg); render(); } };
   const add = (p, role) => () => act(sb.from('members').insert({ user_id: p.id, panel_id: panel, role, name: p.name }), `${p.name || p.email} added as ${role}`);
@@ -1044,7 +1047,7 @@ async function teamView({ panel }) {
     h('h3', {}, `Waiting to join ${panelName}`),
     waiting.length ? h('div', { class: 'list' }, waiting.map(p => h('div', { class: 'row' },
       h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
-      h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}`)),
+      h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}${p.requested_panel ? ' · chose ' + (SECTION[p.requested_panel] || p.requested_panel) : ' · no section chosen'}`)),
       h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add as member'),
       h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'))))
       : h('p', { class: 'muted' }, 'Nobody waiting right now.'),
@@ -1121,8 +1124,9 @@ async function press1View({ panel }) {
   const check = (ok, yes, no) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), ok ? yes : no);
   const start = async e => {
     const btn = e.currentTarget;
+    const count = Math.max(1, Math.min(Number($('#p1-count')?.value) || 1, s.eligible || 1));
     btn.disabled = true;
-    const { data, error } = await sb.functions.invoke('press1', { body: { action: 'start', panel } });
+    const { data, error } = await sb.functions.invoke('press1', { body: { action: 'start', panel, count } });
     btn.disabled = false;
     if (error) { const body = await error.context?.json?.().catch(() => null); return alert(body?.error || error.message); }
     toast(`Calling ${data.started} lead${data.started === 1 ? '' : 's'}`);
@@ -1130,7 +1134,10 @@ async function press1View({ panel }) {
     render();
   };
   return h('section', {},
-    head('Press-1 calls', h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), n ? `Call next ${n} lead${n === 1 ? '' : 's'}` : 'Call leads')),
+    head('Press-1 calls', h('div', { class: 'p1-start' },
+      ready ? h('label', { class: 'p1-count' }, h('span', {}, 'How many'),
+        h('input', { id: 'p1-count', type: 'number', min: '1', max: String(s.eligible || 1), value: String(Math.min(s.eligible || 1, Math.max(1, s.agents || 1))) })) : null,
+      h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), 'Call leads'))),
     res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
     h('div', { class: 'card checks' },
       check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect Twilio below'),
