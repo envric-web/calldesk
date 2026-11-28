@@ -50,7 +50,7 @@ const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left
 const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null;
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [];
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -83,7 +83,8 @@ function ago(t) {
 }
 setInterval(() => document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); }), 1000);
 // shortcut: the queue polls every 20 s; switch to Supabase Realtime if leads need to appear instantly
-setInterval(() => { if (user && panels.length && route().view === 'queue' && !document.hidden) render(); }, 20000);
+setInterval(() => { if (user && panels.length && route().view === 'queue' && !document.hidden && !call) render(); }, 20000);
+setInterval(() => { if (phoneReady && user && route().view === 'queue' && !document.hidden && !call) render(); }, 6000); // live callers
 
 async function q(promise) {
   const { data, error } = await promise;
@@ -178,6 +179,7 @@ $('#login-form').addEventListener('submit', async e => {
 $('#logout').addEventListener('click', () => {
   if (call && !confirm("Log out? The open call won't be saved.")) return;
   stopAI();
+  stopPhone();
   if (call) stopRecording(call);
   endShare();
   call = null;
@@ -203,6 +205,7 @@ async function loadPanels() {
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
   agentStatus = panels[0].status;
+  startPhone();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
   const target = !membership() ? panels[0].panel_id : ['team', 'press1'].includes(route().view) && !isAdmin() ? route().panel : null;
   if (target) location.hash = target; // hashchange renders
@@ -253,6 +256,7 @@ async function render() {
   try {
     const mem = await q(sb.from('members').select('user_id, name, status').eq('panel_id', r.panel));
     people = Object.fromEntries(mem.map(x => [x.user_id, x.name || 'Unnamed']));
+    team = mem;
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
       ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
     const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View }[r.view] || queueView;
@@ -275,7 +279,7 @@ async function render() {
 async function queueItems(panel) {
   const soon = new Date(Date.now() + 15 * 60e3).toISOString();
   const [leads, cbs] = await Promise.all([
-    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
+    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to, consent').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
     q(sb.from('bookings').select('*').eq('panel_id', panel).eq('user_id', user.id).is('done_at', null).lte('starts_at', soon).order('starts_at').limit(100)),
   ]);
   return [
@@ -295,7 +299,7 @@ function queueRow(it, i) {
         h('span', { class: 'wait', 'data-since': it.since }, ago(it.since)),
         it.name && it.phone ? h('span', {}, it.phone) : null,
         it.note ? h('span', {}, it.note) : null)),
-    h('button', { class: 'qcall' + (i === 0 ? ' primary' : ''), disabled: off || !!call, 'aria-label': `Call ${it.name || it.phone || 'this lead'}`, onclick: () => begin('out', it) },
+    h('button', { class: 'qcall' + (i === 0 ? ' primary' : ''), disabled: off || !!call, 'aria-label': `Call ${it.name || it.phone || 'this lead'}`, onclick: () => callLead(it) },
       off ? `(${agentStatus})` : phoneIcon()));
 }
 
@@ -305,6 +309,14 @@ async function queueView({ panel }) {
     head(['Call queue ', h('span', { class: 'count' }, items.length)],
       h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
     agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
+    h('form', { class: 'manual card', onsubmit: e => {
+      e.preventDefault();
+      const v = e.target.num.value.trim();
+      if (!e164(v)) return alert('Enter a valid phone number.');
+      callLead({ phone: v });
+    } }, h('label', { class: 'field grow' }, h('span', {}, 'Phone number'), h('input', { name: 'num', type: 'tel', placeholder: '(555) 123-4567', autocomplete: 'off' })),
+      h('button', { class: 'btn primary', disabled: !!call }, phoneIcon(), 'Place call')),
+    phoneReady ? await liveCallers() : null,
     items.length ? h('div', { class: 'list' }, items.map(queueRow)) : empty("You're all caught up. New leads and due call backs will appear here."),
     h('p', { class: 'muted small hint' }, 'Take the top call: next up is always the top row.'));
 }
@@ -319,6 +331,11 @@ function begin(kind, it) {
     rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null, lines: [], cards: [], aiNote: '',
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
   const c = call;
+  if (phoneReady && (it?.pick || (kind === 'out' && c.phone))) { // real call inside the app
+    go('call');
+    connectPhone(c, it?.pick ? { pick: it.pick } : { To: e164(c.phone), mode: it?.mode || 'direct' });
+    return;
+  }
   startRecording(c); // first, while the click still counts as a gesture for the share prompt
   if (kind === 'out' && c.phone) {
     if (navigator.mediaDevices?.getDisplayMedia) window.open(gvoice(c.phone), 'gvoice'); // opens or reuses one Google Voice tab, number filled in
@@ -408,10 +425,12 @@ function wavBase64(f32, rate) {
   return btoa(bin);
 }
 
-function startAI(c) {
-  if (ai || !shared || call !== c || !c.live) return;
+function startAI(c, streams = [shared?.tab, shared?.mic]) {
+  if (ai || call !== c || !c.live) return;
+  const srcs = streams.filter(s => s?.getAudioTracks?.().length);
+  if (!srcs.length) return;
   const ctx = new AudioContext({ sampleRate: 16000 }), proc = ctx.createScriptProcessor(4096, 1, 1), buf = [];
-  for (const s of [shared.tab, shared.mic]) if (s?.getAudioTracks().length) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(proc);
+  for (const s of srcs) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(proc);
   proc.onaudioprocess = e => buf.push(new Float32Array(e.inputBuffer.getChannelData(0)));
   proc.connect(ctx.destination); // a processor only runs when connected; it outputs silence
   ai = { c, ctx, proc, buf, busy: false, timer: setInterval(sendAI, AI_EVERY) };
@@ -471,6 +490,229 @@ function drawAI() {
   el.replaceWith(next);
   const lines = next.querySelector('.lines');
   if (lines) lines.scrollTop = lines.scrollHeight;
+}
+
+// ---------- in-app phone: Twilio browser calling through the `voice` Edge Function ----------
+// Without Twilio secrets the token request fails and everything stays on the Google Voice flow.
+
+async function voice(action, extra = {}) {
+  const { data, error } = await sb.functions.invoke('voice', { body: { action, panel: route().panel, ...extra } });
+  if (!error) return data;
+  const body = await error.context?.json?.().catch(() => null);
+  return { error: body?.error || error.message };
+}
+
+async function startPhone() {
+  if (device || !window.Twilio?.Device) return;
+  const r = await voice('token');
+  if (!r?.token) return;
+  device = new Twilio.Device(r.token, { codecPreferences: ['opus', 'pcmu'], closeProtection: true, logLevel: 'error' });
+  device.on('registered', () => { if (!phoneReady) { phoneReady = true; toast('Phone ready: calls ring right here'); render(); } });
+  device.on('tokenWillExpire', async () => { const t = await voice('token'); if (t?.token) device.updateToken(t.token); });
+  device.on('incoming', incomingCall);
+  device.on('error', e => console.warn('phone:', e?.message));
+  device.register();
+}
+
+function stopPhone() {
+  device?.destroy();
+  device = null;
+  phoneReady = false;
+}
+
+// Call button: with the in-app phone, ask Direct Connect or IVR First (IVR only with automated-call consent).
+function callLead(it) {
+  if (!phoneReady) return begin('out', it);
+  const ivrOk = it.lead?.consent === true;
+  const dlg = h('dialog', { class: 'modal' }, h('form', { method: 'dialog', class: 'form', onsubmit: e => {
+    const mode = new FormData(e.target).get('mode') || 'direct';
+    if (e.submitter?.value === 'call') begin('out', { ...it, mode });
+  } },
+    h('div', { class: 'modal-head' }, h('div', { class: 'avatar', 'aria-hidden': 'true' }, initials(it.name || it.phone)),
+      h('div', {}, h('h2', {}, it.name || 'Call'), h('p', { class: 'muted' }, it.phone || ''))),
+    h('fieldset', { class: 'modes' }, h('legend', { class: 'eyebrow' }, 'Connection type'),
+      h('label', { class: 'mode' }, h('input', { type: 'radio', name: 'mode', value: 'direct', checked: true }),
+        h('span', {}, h('strong', {}, 'Direct Connect '), h('em', {}, 'Recommended'), h('br'), 'Connect as soon as they answer.')),
+      h('label', { class: 'mode' + (ivrOk ? '' : ' off') }, h('input', { type: 'radio', name: 'mode', value: 'ivr', disabled: !ivrOk }),
+        h('span', {}, h('strong', {}, 'IVR First'), h('br'), ivrOk ? 'Play a short message; they press 1 to connect.' : 'Needs their written consent to automated calls.'))),
+    h('div', { class: 'actions end-actions' }, h('button', { class: 'btn ghost', value: 'cancel' }, 'Cancel'),
+      h('button', { class: 'btn primary', value: 'call' }, phoneIcon(), 'Call'))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+async function liveCallers() {
+  const r = await voice('queue');
+  const waiting = r?.waiting || [];
+  const off = agentStatus !== 'available';
+  return h('div', { class: 'card live-q' },
+    h('div', { class: 'qhead' }, h('span', { class: 'live' }), 'Live callers ', h('span', { class: 'count' }, waiting.length),
+      waiting.length ? h('span', { class: 'muted small push' }, `Longest wait ${clock(Math.max(...waiting.map(w => w.wait)))}`) : null),
+    waiting.length ? waiting.map((w, i) => h('div', { class: 'qrow' + (i === 0 ? ' next' : '') },
+      h('span', { class: 'qnum' }, '#' + (i + 1)),
+      h('div', { class: 'grow' },
+        h('div', { class: 'qname' }, w.name || w.from || 'Caller', i === 0 ? h('span', { class: 'nextup' }, 'Next up') : null),
+        h('div', { class: 'qmeta' }, h('span', { class: 'tag ' + (w.type === 'Pressed 1' ? 'cb' : 'lead') }, w.type),
+          h('span', { class: 'wait', 'data-since': new Date(Date.now() - w.wait * 1000).toISOString() }, clock(w.wait)),
+          w.name && w.from ? h('span', {}, w.from) : null)),
+      h('button', { class: 'qcall primary', disabled: off || !!call, 'aria-label': `Pick up ${w.name || w.from || 'caller'}`,
+        onclick: () => begin('in', { name: w.name, phone: w.from, lead: w.lead ? { id: w.lead } : null, pick: w.sid }) }, off ? `(${agentStatus})` : phoneIcon())))
+      : h('p', { class: 'muted small pad' }, off ? 'Set yourself to Available to take live callers.' : 'No callers waiting.'));
+}
+
+async function connectPhone(c, params) {
+  c.twState = 'connecting';
+  try {
+    c.tw = await device.connect({ params: { panel: c.panel, lead: c.lead?.id || '', ...params } });
+  } catch (e) {
+    c.tw = null;
+    noteRec(c, `Call failed: ${e.message}`);
+    return render();
+  }
+  c.tw.on('accept', () => {
+    c.room = 'r_' + c.tw.parameters.CallSid;
+    c.twState = 'ringing';
+    if (params.pick) goLive(c); // a picked-up caller is already there
+    watchRoom(c);
+    render();
+  });
+  c.tw.on('volume', meter);
+  for (const ev of ['disconnect', 'cancel', 'reject', 'error']) c.tw.on(ev, () => phoneEnded(c));
+  render();
+}
+
+// The customer leg rings on Twilio's side; check the room until they're on (then "On call" starts) or it ends.
+function watchRoom(c) {
+  clearInterval(c.poll);
+  c.poll = setInterval(async () => {
+    if (call !== c || c.ended || !c.room) return clearInterval(c.poll);
+    const s = await voice('state', { room: c.room, panel: c.panel });
+    if (s?.ended) return phoneEnded(c);
+    if (s?.customer && s.customer !== 'ringing') goLive(c);
+    if (c.transferring && s?.people >= 3) { c.transferring = false; toast('Transferred'); c.tw.disconnect(); }
+  }, 2000);
+}
+
+function goLive(c) {
+  if (c.live) return;
+  c.live = true;
+  c.pickedAt = Date.now();
+  c.twState = 'live';
+  noteRec(c, '● Recording both sides. Say: “Just so you know, this call is recorded.”');
+  focusNext = '.end';
+  render();
+  startAI(c, [c.tw?.getRemoteStream?.(), c.tw?.getLocalStream?.()]);
+}
+
+function phoneEnded(c) {
+  if (c.phoneDone) return;
+  c.phoneDone = true;
+  clearInterval(c.poll);
+  if (call !== c) return;
+  stopAI();
+  if (c.live) { c.live = false; c.duration = Math.round((Date.now() - c.pickedAt) / 1000); }
+  else if (!c.outcome) c.outcome = 'Not answering';
+  c.ended = true;
+  c.upload = (async () => { // the server logged this call; find its row so the wrap-up updates it (else Save inserts one)
+    for (let i = 0; i < 4 && c.room && !c.callId; i++) {
+      const { data } = await sb.from('calls').select('id').eq('twilio_sid', c.room).limit(1);
+      c.callId = data?.[0]?.id || null;
+      if (!c.callId) await new Promise(r => setTimeout(r, 1000));
+    }
+  })().catch(() => {});
+  noteRec(c, c.room ? 'Call ended. The recording shows up in Saved Call Recordings within a minute.' : 'Call ended.');
+  focusNext = '#coach input[name=outcome]';
+  render();
+}
+
+async function endPhone(c) {
+  if (c.room && !c.joined) await voice('end', { room: c.room, panel: c.panel });
+  c.tw?.disconnect();
+}
+
+async function holdPhone(c) {
+  const on = !c.onHold;
+  const r = await voice('hold', { room: c.room, panel: c.panel, on });
+  if (r?.error) return alert(r.error);
+  c.onHold = on;
+  toast(on ? 'Customer on hold' : 'Customer back on the line');
+  render();
+}
+
+function meter(inV, outV) {
+  $('#meter-you')?.style.setProperty('--lvl', Math.min(1, inV * 2.5));
+  $('#meter-them')?.style.setProperty('--lvl', Math.min(1, outV * 2.5));
+}
+
+// Transfer or 3-way: ring another Available agent's app into this call.
+function pickAgent(c, mode) {
+  const others = team.filter(m => m.user_id !== user.id && m.status === 'available');
+  const dlg = h('dialog', { class: 'modal' }, h('form', { method: 'dialog', class: 'form', onsubmit: async e => {
+    const target = new FormData(e.target).get('agent');
+    if (e.submitter?.value !== 'go' || !target) return;
+    const r = await voice('add', { room: c.room, panel: c.panel, target, mode });
+    if (r?.error) return alert(r.error);
+    if (mode === 'transfer') { c.transferring = true; toast(`Ringing ${people[target]}… the customer hears hold music`); }
+    else toast(`Adding ${people[target]} to the call…`);
+  } },
+    h('h2', {}, mode === 'transfer' ? 'Transfer call' : 'Start 3-way call'),
+    h('p', { class: 'muted' }, mode === 'transfer' ? 'They take over and you drop off once they answer.' : 'They join this call; anyone can leave without ending it for the others.'),
+    others.length ? h('fieldset', { class: 'modes' }, h('legend', { class: 'eyebrow' }, 'Available agents'),
+      others.map((m, i) => h('label', { class: 'mode' }, h('input', { type: 'radio', name: 'agent', value: m.user_id, checked: i === 0 }), h('span', {}, h('strong', {}, m.name || 'Unnamed')))))
+      : h('p', { class: 'notice' }, 'Nobody else is Available right now.'),
+    h('div', { class: 'actions end-actions' }, h('button', { class: 'btn ghost', value: 'cancel' }, 'Cancel'),
+      h('button', { class: 'btn primary', value: 'go', disabled: !others.length }, mode === 'transfer' ? 'Transfer' : 'Add to call'))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// A teammate is transferring or adding this agent to a call.
+function incomingCall(inc) {
+  const dlg = h('dialog', { class: 'modal' }, h('div', { class: 'form' },
+    h('h2', {}, 'Incoming call'), h('p', { class: 'muted' }, 'A teammate is transferring you a call or adding you to one.'),
+    h('div', { class: 'actions end-actions' },
+      h('button', { class: 'btn ghost', onclick: () => { inc.reject(); dlg.close(); } }, 'Decline'),
+      h('button', { class: 'btn primary', onclick: () => { dlg.close(); acceptIncoming(inc); } }, phoneIcon(), 'Answer'))));
+  inc.on('cancel', () => dlg.close());
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+async function acceptIncoming(inc) {
+  if (call) return inc.reject();
+  inc.accept();
+  begin('in', { name: 'Transferred call' });
+  const c = call;
+  Object.assign(c, { tw: inc, live: true, pickedAt: Date.now(), twState: 'live', joined: true });
+  inc.on('volume', meter);
+  for (const ev of ['disconnect', 'cancel', 'error']) inc.on(ev, () => phoneEnded(c));
+  // a transfer hands this agent the call: pick up its room so hold / end work here too
+  const { data } = await sb.from('calls').select('twilio_sid, name, phone, lead_id, created_at').eq('user_id', user.id).like('twilio_sid', 'r_%')
+    .order('created_at', { ascending: false }).limit(1);
+  const latest = data?.[0];
+  if (latest && Date.now() - new Date(latest.created_at) < 15 * 60e3) {
+    Object.assign(c, { room: latest.twilio_sid, joined: false, name: latest.name || c.name, phone: latest.phone || '', lead: latest.lead_id ? { id: latest.lead_id } : null });
+    watchRoom(c);
+  }
+  render();
+}
+
+function phoneControls(c) {
+  const muted = !!c.tw?.isMuted?.(), ready = c.live && !!c.room && !c.joined;
+  return [
+    h('div', { class: 'meters', 'aria-hidden': 'true' },
+      h('div', {}, h('span', {}, 'You'), h('i', { id: 'meter-you' })), h('div', {}, h('span', {}, 'Customer'), h('i', { id: 'meter-them' }))),
+    h('div', { class: 'controls three' },
+      h('button', { class: 'ctl' + (muted ? ' on' : ''), 'aria-pressed': String(muted), disabled: c.ended, onclick: () => { c.tw.mute(!muted); render(); } }, muted ? 'Unmute' : 'Mute'),
+      h('button', { class: 'ctl' + (c.onHold ? ' on' : ''), 'aria-pressed': String(!!c.onHold), disabled: !ready, onclick: () => holdPhone(c) }, c.onHold ? 'Resume' : 'Hold'),
+      h('button', { class: 'ctl' + (c.live ? ' rec' : ''), disabled: true }, c.live ? '● Recording' : 'Record')),
+    h('button', { class: 'btn', disabled: !ready, onclick: () => pickAgent(c, 'transfer') }, '→ Transfer call'),
+    h('button', { class: 'btn', disabled: !ready, onclick: () => pickAgent(c, '3way') }, '+ Start 3-way call'),
+    c.ended ? null : h('button', { class: 'end', onclick: () => endPhone(c) }, phoneIcon(), c.live ? 'End call' : 'Cancel call'),
+  ];
 }
 
 function pickup() {
@@ -537,19 +779,20 @@ async function callView() {
           null),
         h('div', { class: 'callstate cs-' + state },
           state === 'live' ? [h('span', { class: 'bars', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), 'On call']
-            : state === 'ended' ? '✓ Call ended' : 'Not connected yet',
+            : state === 'ended' ? '✓ Call ended' : call.tw ? (call.twState === 'connecting' ? 'Connecting…' : 'Ringing…') : 'Not connected yet',
           h('b', state === 'live' ? { 'data-since': iso(call.pickedAt) } : {}, state === 'live' ? ago(call.pickedAt) : state === 'ended' ? clock(call.duration) : '0:00')),
         call.email || call.source ? h('div', { class: 'muted small' }, [call.email, call.source].filter(Boolean).join(' · ')) : null,
-        h('div', { class: 'controls' },
+        call.tw ? phoneControls(call) : null,
+        call.tw ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
           h('a', { class: 'ctl', href: gvoice(call.phone), target: 'gvoice',
             onclick: e => { if (!call.phone) e.preventDefault(); else e.currentTarget.href = gvoice(call.phone); } }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
-        state === 'ready' ? [
+        state === 'ready' && !call.tw ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
           h('p', { class: 'muted small' }, 'Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.'),
         ] : null,
-        state === 'live' ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
+        state === 'live' && !call.tw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
       h('div', { class: 'card notes' },
         label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
@@ -620,12 +863,12 @@ function wrapUp(answered) {
   return h('form', { class: 'form', onsubmit: async e => {
     e.preventDefault();
     const form = e.target, c = call, at = c.cbAt ? new Date(c.cbAt).toISOString() : null, leadId = c.lead?.id || null;
-    if (c.upload) await c.upload; // the End call upload may still be running
+    if (c.upload) await c.upload.catch(() => {}); // the End call upload / call lookup may still be running; never block saving
     if (c.recBlob) {
       try { c.recPath = await uploadRecording(c, c.recBlob); c.recBlob = null; }
       catch (err) { form.querySelector('.form-error')?.remove(); form.append(h('p', { class: 'form-error', role: 'alert' }, `Recording didn't upload (${err.message}). Check your connection and save again.`)); return; }
     }
-    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, recording_url: c.recPath,
+    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, ...(c.tw ? {} : { recording_url: c.recPath }),
       transcript: c.lines.map(l => `${l.who === 'rep' ? 'Rep' : 'Customer'}: ${l.text}`).join('\n') || null,
       answers: answered.map(x => ({ q: S.steps[x.id].k, a: x.a })),
       status: c.pickedAt ? 'answered' : c.outcome === 'Left voicemail' ? 'voicemail' : 'no answer' };
@@ -709,7 +952,7 @@ async function leadView({ panel, id }) {
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
     head(lead.name || lead.phone || 'Lead',
       h('button', { class: 'btn primary', disabled: !!call,
-        onclick: () => begin('out', { lead, name: lead.name, phone: lead.phone, email: lead.email, note: lead.source }) }, phoneIcon(), 'Call now')),
+        onclick: () => callLead({ lead, name: lead.name, phone: lead.phone, email: lead.email, note: lead.source }) }, phoneIcon(), 'Call now')),
     h('div', { class: 'card kv' },
       kv('Phone', lead.phone), kv('Email', lead.email), kv('Source', lead.source), kv('Added', when(lead.created_at)),
       Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
@@ -847,11 +1090,11 @@ async function press1View({ panel }) {
     h('div', { class: 'card checks' },
       check(s.configured, 'Twilio connected', 'Twilio not connected yet: add the Twilio secrets in Supabase'),
       check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
-      check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available with a cell number`, 'No agent is Available with a cell number (Team → Cell, then set Available)'),
+      check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls`, 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
     h('div', { class: 'card press1-msg' }, h('div', { class: 'eyebrow' }, 'What they hear'),
       h('p', { class: 'quote' }, `“${s.message || '…'}”`),
-      h('p', { class: 'muted small' }, 'Press 1 rings every Available agent’s cell at once; the first to answer gets the lead, and the call is recorded. Press 9 marks them do-not-call. Each click calls one lead per Available agent, so nobody waits on hold.')),
+      h('p', { class: 'muted small' }, 'Press 1 puts them in the live queue, where an Available agent picks them up in the app (recorded). Press 9 marks them do-not-call. Each click calls one lead per Available agent, so nobody waits long.')),
     h('h3', {}, 'Recent press-1 calls'),
     calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : empty('No press-1 calls yet.'));
 }

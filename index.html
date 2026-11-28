@@ -358,6 +358,32 @@
   .line { margin: 0; font-size: 14px; }
   .line b { color: var(--muted); margin-right: 6px; }
   .line.customer b { color: var(--blue-ink); }
+  .manual { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 16px; }
+  .live-q { padding: 0; overflow: hidden; margin-bottom: 16px; }
+  .live-q .qhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 700; border-bottom: 1px solid var(--line); }
+  .live-q .push { margin-left: auto; font-weight: 500; }
+  .controls.three { grid-template-columns: repeat(3, 1fr); }
+  .ctl.on { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+  .ctl.rec { color: var(--red); }
+  .ctl:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+  .meters { display: grid; gap: 6px; }
+  .meters div { display: grid; grid-template-columns: 74px 1fr; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .meters i { display: block; height: 6px; border-radius: 4px; background: var(--soft); border: 1px solid var(--line); position: relative; overflow: hidden; }
+  .meters i::after { content: ""; position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--lvl, 0)); background: var(--green); transition: transform .08s linear; }
+  .modal { border: 1px solid var(--line); border-radius: 18px; padding: 22px; width: min(440px, 92vw); background: var(--card); color: var(--ink); box-shadow: 0 30px 80px rgba(0, 0, 0, .35); }
+  .modal::backdrop { background: rgba(8, 10, 16, .55); backdrop-filter: blur(3px); }
+  .modal[open] { animation: rise .3s var(--ease) both; }
+  .modal h2 { margin: 0; font-size: 20px; }
+  .modal-head { display: flex; align-items: center; gap: 12px; }
+  .modal-head p { margin: 2px 0 0; }
+  .modes { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
+  .modes legend { margin-bottom: 8px; }
+  .mode { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; font-size: 14px; color: var(--muted); }
+  .mode strong { color: var(--ink); }
+  .mode em { font-style: normal; font-size: 11px; font-weight: 700; color: var(--blue-ink); text-transform: uppercase; letter-spacing: .05em; }
+  .mode:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
+  .mode.off { opacity: .55; cursor: not-allowed; }
+  .end-actions { justify-content: flex-end; }
   .side-queue { padding: 0; overflow: hidden; position: sticky; top: 84px; }
   .side-queue .qhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 700; border-bottom: 1px solid var(--line); }
   .side-queue .qrow { padding: 11px 12px; gap: 10px; }
@@ -435,6 +461,7 @@
 </div>
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.0/dist/twilio.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
