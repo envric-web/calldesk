@@ -27,6 +27,7 @@ const NAV_ICONS = { // static, lucide-style outlines
   recordings: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
   bookings: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   team: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>',
+  press1: '<path d="M15 3h6v6M21 3l-7 7"/><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3"/>',
 };
 const navIcon = v => { const s = h('span', { class: 'nav-ico', 'aria-hidden': 'true' }); s.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[v]}</svg>`; return s; };
 
@@ -203,7 +204,7 @@ async function loadPanels() {
   if (!panels.length) return waitForApproval();
   agentStatus = panels[0].status;
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
-  const target = !membership() ? panels[0].panel_id : route().view === 'team' && !isAdmin() ? route().panel : null;
+  const target = !membership() ? panels[0].panel_id : ['team', 'press1'].includes(route().view) && !isAdmin() ? route().panel : null;
   if (target) location.hash = target; // hashchange renders
   else render();
 }
@@ -241,6 +242,7 @@ async function render() {
     h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
   $('#nav').replaceChildren(
     ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text)),
+    isAdmin() ? h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls') : '',
     isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
     call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
       call.live ? [h('span', { class: 'live' }), 'On call ', h('b', { 'data-since': iso(call.pickedAt) }, ago(call.pickedAt))] : 'Open call') : '');
@@ -253,14 +255,14 @@ async function render() {
     people = Object.fromEntries(mem.map(x => [x.user_id, x.name || 'Unnamed']));
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
       ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
-    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView }[r.view] || queueView;
+    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View }[r.view] || queueView;
     const el = await view(r);
     if (id !== renderId) return; // a newer click won the race
     const fresh = location.hash !== lastHash;
     if (fresh) el.classList.add('enter'); // animate page changes, not the queue's refresh
     lastHash = location.hash;
     show(el);
-    document.title = `${r.view === 'call' ? (call?.live ? 'On call' : 'Call') : { ...VIEWS, lead: 'Lead', team: 'Team' }[r.view] || 'Queue'} · Call Desk`;
+    document.title = `${r.view === 'call' ? (call?.live ? 'On call' : 'Call') : { ...VIEWS, lead: 'Lead', team: 'Team', press1: 'Press-1 calls' }[r.view] || 'Queue'} · Call Desk`;
     // keep keyboard focus somewhere sensible when the clicked control disappears
     if (focusNext) { const sel = focusNext; setTimeout(() => el.querySelector(sel)?.focus()); } // after the script's own input focus
     else if (fresh) el.querySelector('h2')?.focus({ preventScroll: true });
@@ -701,7 +703,7 @@ async function leadView({ panel, id }) {
   ]);
   const update = async patch => {
     const { error } = await sb.from('leads').update(patch).eq('id', id);
-    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'Saved'); render(); }
+    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'consent' in patch ? (patch.consent ? 'Consent marked' : 'Consent removed') : 'Saved'); render(); }
   };
   return h('section', {},
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
@@ -713,7 +715,13 @@ async function leadView({ panel, id }) {
       Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
       h('label', { class: 'kv-row' }, h('span', {}, 'Tag'), select(Object.entries(STATUSES), statusOf(lead.status), v => update({ status: v }))),
       isAdmin() ? h('label', { class: 'kv-row' }, h('span', {}, 'Assigned to'),
-        select([['', 'Unassigned'], ...Object.entries(people)], lead.assigned_to, v => update({ assigned_to: v || null }))) : null),
+        select([['', 'Unassigned'], ...Object.entries(people)], lead.assigned_to, v => update({ assigned_to: v || null }))) : null,
+      h('div', { class: 'kv-row' }, h('span', {}, 'Automated calls'), h('div', { class: 'consent' },
+        lead.dnc ? 'Do not call (opted out)' : lead.consent ? '✓ Written consent on file' : 'No consent: press-1 calls skip this lead',
+        isAdmin() && !lead.dnc ? h('button', { class: 'btn small ghost', onclick: () => {
+          if (lead.consent || confirm(`Only mark this if ${lead.name || 'this person'} gave written consent to automated calls from ${membership().panels.name}. Continue?`))
+            update({ consent: !lead.consent });
+        } }, lead.consent ? 'Remove consent' : 'Mark consent') : null))),
     h('h3', {}, 'Calls'), calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : h('p', { class: 'muted' }, 'No calls yet.'),
     h('h3', {}, 'Bookings'), bookings.length ? h('div', { class: 'list' }, bookings.map(b => bookingRow(b, true))) : h('p', { class: 'muted' }, 'Nothing booked.'));
 }
@@ -731,7 +739,7 @@ function player(c) {
 
 function callRow(c) {
   return h('div', { class: 'row top' },
-    h('span', { class: 'badge ' + c.kind }, { in: '↙ In', out: '↗ Out', ai: '✦ AI' }[c.kind]),
+    h('span', { class: 'badge ' + c.kind }, { in: '↙ In', out: '↗ Out', ai: '✦ AI', ivr: '☎ Press-1' }[c.kind]),
     h('div', { class: 'grow' },
       nameLink(c), c.outcome ? h('span', { class: 'muted' }, ' · ', c.outcome) : null,
       c.answers?.length ? h('div', { class: 'muted small' }, c.answers.map(a => `${a.q}: ${a.a}`).join(' · ')) : null,
@@ -765,7 +773,7 @@ async function teamView({ panel }) {
   if (!isAdmin()) return empty('Only admins can manage the team.');
   const [profiles, mem] = await Promise.all([
     q(sb.from('profiles').select('id, email, name, created_at').order('created_at', { ascending: false })),
-    q(sb.from('members').select('user_id, role, name, status').eq('panel_id', panel)),
+    q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
   const waiting = profiles.filter(p => !inPanel.has(p.id));
@@ -775,6 +783,13 @@ async function teamView({ panel }) {
   const rename = m => () => {
     const name = prompt('Name shown in the app and the call script', m.name || '');
     if (name != null) act(sb.from('members').update({ name: name.trim() || null }).eq('user_id', m.user_id).eq('panel_id', panel), 'Name saved');
+  };
+  const setCell = m => () => {
+    const cell = prompt('Cell number that rings when a lead presses 1 (e.g. 216-555-0142). Leave empty to remove.', m.cell || '');
+    if (cell == null) return;
+    const d = cell.replace(/[^\d+]/g, ''), ok = !d || /^\+?1?\d{10}$/.test(d);
+    if (!ok) return alert('That does not look like a US phone number.');
+    act(sb.from('members').update({ cell: d || null }).eq('user_id', m.user_id).eq('panel_id', panel), d ? 'Cell saved' : 'Cell removed');
   };
   const remove = (m, label) => () => {
     if (confirm(`Remove ${label} from ${panelName}? They lose access to its leads and calls.`))
@@ -795,13 +810,50 @@ async function teamView({ panel }) {
       const p = byId[m.user_id] || {}, self = m.user_id === user.id, label = m.name || p.name || p.email || 'Unnamed';
       return h('div', { class: 'row' },
         h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }),
-        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status]].filter(Boolean).join(' · '))),
+        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell ? `cell ${m.cell}` : 'no cell'].filter(Boolean).join(' · '))),
         h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
+        h('button', { class: 'btn small ghost', onclick: setCell(m) }, 'Cell'),
         self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
           : h('label', { class: 'assign' }, h('span', { class: 'sr' }, `Role for ${label}`), select([['member', 'Member'], ['admin', 'Admin']], m.role,
             v => act(sb.from('members').update({ role: v }).eq('user_id', m.user_id).eq('panel_id', panel), `${label} is now ${v}`))),
         self ? null : h('button', { class: 'btn small ghost', onclick: remove(m, label) }, 'Remove'));
     })));
+}
+
+// ---------- press-1 calls (admins): automated outbound calls; press 1 rings Available agents (Edge Function `press1`, Twilio) ----------
+
+async function press1View({ panel }) {
+  if (!isAdmin()) return empty('Only admins can run press-1 calls.');
+  const [res, calls] = await Promise.all([
+    sb.functions.invoke('press1', { body: { action: 'status', panel } }),
+    q(sb.from('calls').select('*').eq('panel_id', panel).eq('kind', 'ivr').order('created_at', { ascending: false }).limit(100)),
+  ]);
+  const s = res.data || {}, n = Math.min(s.agents || 0, s.eligible || 0);
+  const ready = s.configured && s.windowOpen && n > 0;
+  const check = (ok, yes, no) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), ok ? yes : no);
+  const start = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const { data, error } = await sb.functions.invoke('press1', { body: { action: 'start', panel } });
+    btn.disabled = false;
+    if (error) { const body = await error.context?.json?.().catch(() => null); return alert(body?.error || error.message); }
+    toast(`Calling ${data.started} lead${data.started === 1 ? '' : 's'}`);
+    if (data.problems?.length) alert(`Some calls didn't start:\n${data.problems.join('\n')}`);
+    render();
+  };
+  return h('section', {},
+    head('Press-1 calls', h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), n ? `Call next ${n} lead${n === 1 ? '' : 's'}` : 'Call leads')),
+    res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
+    h('div', { class: 'card checks' },
+      check(s.configured, 'Twilio connected', 'Twilio not connected yet: add the Twilio secrets in Supabase'),
+      check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
+      check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available with a cell number`, 'No agent is Available with a cell number (Team → Cell, then set Available)'),
+      check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
+    h('div', { class: 'card press1-msg' }, h('div', { class: 'eyebrow' }, 'What they hear'),
+      h('p', { class: 'quote' }, `“${s.message || '…'}”`),
+      h('p', { class: 'muted small' }, 'Press 1 rings every Available agent’s cell at once; the first to answer gets the lead, and the call is recorded. Press 9 marks them do-not-call. Each click calls one lead per Available agent, so nobody waits on hold.')),
+    h('h3', {}, 'Recent press-1 calls'),
+    calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : empty('No press-1 calls yet.'));
 }
 
 // ---------- bookings ----------
