@@ -1254,8 +1254,6 @@ function messageEditor(s, panel) {
     h('p', { class: 'quote' }, `“${s.message || '…'}”`),
     h('p', { class: 'muted small' }, 'Only the owner account can change this.'));
   return h('form', { class: 'card press1-msg', onsubmit: save },
-    h('div', { class: 'eyebrow' }, 'What they hear'),
-    h('p', { class: 'quote' }, `“${s.message || '…'}”`),
     label('What they hear', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
     h('p', { class: 'muted small' }, 'Your message, said first, word for word.'),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
