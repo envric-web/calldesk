@@ -285,7 +285,7 @@ async function render() {
 async function queueItems(panel) {
   const soon = new Date(Date.now() + 15 * 60e3).toISOString();
   const [leads, cbs] = await Promise.all([
-    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to, consent').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
+    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
     q(sb.from('bookings').select('*').eq('panel_id', panel).eq('user_id', user.id).is('done_at', null).lte('starts_at', soon).order('starts_at').limit(100)),
   ]);
   return [
@@ -492,10 +492,9 @@ function stopPhone() {
   phoneReady = false;
 }
 
-// Call button: with the in-app phone, ask Direct Connect or IVR First (IVR only with automated-call consent).
+// Call button: with the in-app phone, ask Direct Connect or IVR First.
 function callLead(it) {
   if (!phoneReady) return begin('out', it);
-  const ivrOk = it.lead?.consent === true;
   const dlg = h('dialog', { class: 'modal' }, h('form', { method: 'dialog', class: 'form', onsubmit: e => {
     const mode = new FormData(e.target).get('mode') || 'direct';
     if (e.submitter?.value === 'call') begin('out', { ...it, mode });
@@ -505,8 +504,8 @@ function callLead(it) {
     h('fieldset', { class: 'modes' }, h('legend', { class: 'eyebrow' }, 'Connection type'),
       h('label', { class: 'mode' }, h('input', { type: 'radio', name: 'mode', value: 'direct', checked: true }),
         h('span', {}, h('strong', {}, 'Direct Connect '), h('em', {}, 'Recommended'), h('br'), 'Connect as soon as they answer.')),
-      h('label', { class: 'mode' + (ivrOk ? '' : ' off') }, h('input', { type: 'radio', name: 'mode', value: 'ivr', disabled: !ivrOk }),
-        h('span', {}, h('strong', {}, 'IVR First'), h('br'), ivrOk ? 'Play a short message; they press 1 to connect.' : 'Needs their written consent to automated calls.'))),
+      h('label', { class: 'mode' }, h('input', { type: 'radio', name: 'mode', value: 'ivr' }),
+        h('span', {}, h('strong', {}, 'IVR First'), h('br'), 'Play a short message; they press 1 to connect.'))),
     h('div', { class: 'actions end-actions' }, h('button', { class: 'btn ghost', value: 'cancel' }, 'Cancel'),
       h('button', { class: 'btn primary', value: 'call' }, phoneIcon(), 'Call'))));
   dlg.addEventListener('close', () => dlg.remove());
@@ -943,11 +942,10 @@ async function importLeads(panel, file) {
     if (!name && !phone) continue;
     const details = {};
     header.forEach((h, i) => { if (i !== ni && i !== pi && i !== ei && h && (r[i] || '').trim()) details[h] = r[i].trim(); });
-    // consent is never set by upload: press-1 automated calls need real consent, marked per lead. Imported leads are call-by-hand.
     leads.push({ panel_id: panel, source: 'Imported file', status: 'call_now', consent: false, name: name || null, phone: phone || null, email: email || null, details });
   }
   if (!leads.length) return alert('No rows had a name or a phone number.');
-  if (!confirm(`Import ${leads.length} lead${leads.length === 1 ? '' : 's'} into ${membership().panels.name}?\n\nOnly upload people you have permission to contact. They can be called by hand right away; automated press-1 calls still need each person's consent, so an uploaded list is not auto-dialed.`)) return;
+  if (!confirm(`Import ${leads.length} lead${leads.length === 1 ? '' : 's'} into ${membership().panels.name}?\n\nOnly upload people you have permission to contact. They can be called by hand or by automated press-1 calls right away.`)) return;
   let done = 0, failed = 0;
   for (let i = 0; i < leads.length; i += 500) {
     const chunk = leads.slice(i, i + 500);
@@ -1027,7 +1025,7 @@ async function leadView({ panel, id }) {
   ]);
   const update = async patch => {
     const { error } = await sb.from('leads').update(patch).eq('id', id);
-    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'consent' in patch ? (patch.consent ? 'Consent marked' : 'Consent removed') : 'Saved'); render(); }
+    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'Saved'); render(); }
   };
   return h('section', {},
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
@@ -1038,12 +1036,7 @@ async function leadView({ panel, id }) {
       h('label', { class: 'kv-row' }, h('span', {}, 'Tag'), select(Object.entries(STATUSES), statusOf(lead.status), v => update({ status: v }))),
       isAdmin() ? h('label', { class: 'kv-row' }, h('span', {}, 'Assigned to'),
         select([['', 'Unassigned'], ...Object.entries(people)], lead.assigned_to, v => update({ assigned_to: v || null }))) : null,
-      h('div', { class: 'kv-row' }, h('span', {}, 'Automated calls'), h('div', { class: 'consent' },
-        lead.dnc ? 'Do not call (opted out)' : lead.consent ? '✓ Written consent on file' : 'No consent: press-1 calls skip this lead',
-        isAdmin() && !lead.dnc ? h('button', { class: 'btn small ghost', onclick: () => {
-          if (lead.consent || confirm(`Only mark this if ${lead.name || 'this person'} gave written consent to automated calls from ${membership().panels.name}. Continue?`))
-            update({ consent: !lead.consent });
-        } }, lead.consent ? 'Remove consent' : 'Mark consent') : null))),
+      lead.dnc ? h('div', { class: 'kv-row' }, h('span', {}, 'Calls'), h('div', {}, 'Do not call (pressed 9 to opt out)')) : null),
     h('h3', {}, 'Calls'), calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : h('p', { class: 'muted' }, 'No calls yet.'),
     h('h3', {}, 'Bookings'), bookings.length ? h('div', { class: 'list' }, bookings.map(b => bookingRow(b, true))) : h('p', { class: 'muted' }, 'Nothing booked.'));
 }
@@ -1292,7 +1285,7 @@ async function press1View({ panel }) {
       check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect SignalWire below'),
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
         s.ringsPhones ? 'No Available agent has a phone to ring: each person adds their cell on My phone' : 'No agent is set to Available'),
-      check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
+      check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with a phone number, tagged Call Now or Left Voicemail, and not opted out')),
     phoneLine(s),
     messageEditor(s, panel),
     h('h3', {}, 'Recent press-1 calls'),
