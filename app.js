@@ -1195,6 +1195,7 @@ function phoneLine(s) {
     btn.textContent = 'Connect';
     if (r?.error) return alert(r.error);
     toast(`Phone line connected: ${r.number}`);
+    if (r.provider === 'signalwire' && !r.incoming) alert(`Connected. Customers see ${usPhone(r.number)} when Call Desk calls them. There's no SignalWire number, so calls to ${usPhone(r.number)} still ring where they ring today, not in Call Desk.`);
     if (r.trial) alert('Twilio trial: calls only reach numbers verified in Twilio (like your own cell), and people hear a short trial message first. Upgrade in Twilio to call leads.');
     stopPhone();
     startPhone();
@@ -1205,8 +1206,10 @@ function phoneLine(s) {
     h('p', { class: 'muted small' }, 'In SignalWire open API Credentials (left menu) and copy these here. Make the API token with Voice and Numbers access, and click Show for the Signing Key. Call Desk points your SignalWire number here.'),
     text('space', 'Space URL', { placeholder: 'yourname.signalwire.com' }),
     text('project', 'Project ID', { placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' }),
-    text('apiToken', 'API token', { type: 'password', placeholder: 'PT…' }),
+    text('apiToken', 'API token', { type: 'password' }),
     text('signingKey', 'Signing Key', { type: 'password' }),
+    label('Caller ID (optional)', h('input', { name: 'callerId', type: 'tel', maxlength: 20, autocomplete: 'off', placeholder: '(216) 555-0123' })),
+    h('p', { class: 'muted small' }, 'A number you already have and verified in SignalWire (Phone Numbers → Verified). Customers see it when Call Desk calls them, and their call-backs go where that number rings today. Leave empty to use a number bought in SignalWire.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
   const tw = h('form', { class: 'form', onsubmit: connect },
     h('p', { class: 'muted small' }, 'Twilio console home page → Account Info: copy these two here. Call Desk sets up the rest.'),
