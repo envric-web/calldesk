@@ -1233,14 +1233,15 @@ async function teamView({ panel }) {
 
 // ---------- press-1 calls (admins): automated outbound calls; press 1 joins the live queue (Edge Function `press1`, Twilio) ----------
 
-// Phone line: an admin pastes two values from the Twilio console; the `voice` function creates the API key, calling app and number webhook.
+// Phone line: an admin pastes the SignalWire (or Twilio) details; the `voice` function points the number here (Twilio: also the browser phone's key and app).
+// SignalWire has no browser phone here: press-1 and incoming callers ring Available agents' own phones, and each agent presses 1 to take it.
 function phoneLine(s) {
   const connect = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), btn = e.target.querySelector('button');
+    const f = Object.fromEntries(new FormData(e.target)), btn = e.target.querySelector('button');
     btn.disabled = true;
     btn.textContent = 'Connecting…';
-    const r = await voice('connect', { sid: f.get('sid'), authToken: f.get('authToken') });
+    const r = await voice('connect', f);
     btn.disabled = false;
     btn.textContent = 'Connect';
     if (r?.error) return alert(r.error);
@@ -1250,13 +1251,25 @@ function phoneLine(s) {
     startPhone();
     render();
   };
-  const fields = h('form', { class: 'form', onsubmit: connect },
-    h('p', { class: 'muted small' }, 'Twilio console home page → Account Info: copy these two here. Call Desk sets up the rest.'),
-    label('Account SID', h('input', { name: 'sid', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'AC…' }), true),
-    label('Auth Token', h('input', { name: 'authToken', type: 'password', required: true, autocomplete: 'off' }), true),
+  const text = (name, lab, attrs = {}) => label(lab, h('input', { name, required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', ...attrs }), true);
+  const sw = h('form', { class: 'form', onsubmit: connect },
+    h('p', { class: 'muted small' }, 'In SignalWire open API Credentials (left menu) and copy these here. Make the API token with Voice and Numbers access, and click Show for the Signing Key. Call Desk points your SignalWire number here.'),
+    text('space', 'Space URL', { placeholder: 'yourname.signalwire.com' }),
+    text('project', 'Project ID', { placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' }),
+    text('apiToken', 'API token', { type: 'password', placeholder: 'PT…' }),
+    text('signingKey', 'Signing Key', { type: 'password' }),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
-  return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, 'Phone line (Twilio)'),
-    s.configured ? [h('p', {}, `Connected: ${s.number}`), h('details', {}, h('summary', { class: 'muted small' }, 'Switch Twilio account'), fields)] : fields);
+  const tw = h('form', { class: 'form', onsubmit: connect },
+    h('p', { class: 'muted small' }, 'Twilio console home page → Account Info: copy these two here. Call Desk sets up the rest.'),
+    text('sid', 'Account SID', { placeholder: 'AC…' }),
+    text('authToken', 'Auth Token', { type: 'password' }),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
+  const name = s.provider === 'twilio' ? 'Twilio' : 'SignalWire';
+  return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, `Phone line (${name})`),
+    s.configured ? h('p', {}, `Connected: ${s.number}`) : null,
+    s.ringsPhones ? h('p', { class: 'muted small' }, 'When a lead presses 1, or someone calls this number, the phones of everyone set to Available ring (their Cell on the Team page, or their My phone number). The first to press 1 gets the caller, and the call is recorded to Saved Call Recordings.') : null,
+    s.configured ? h('details', {}, h('summary', { class: 'muted small' }, 'Switch SignalWire account'), sw) : sw,
+    h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
 }
 
 // The section's own press-1 words (panels.ivr_from, ivr_start, ivr_text, ivr_end, ivr_callback). The server always adds "Press 9 to stop" after the opening.
@@ -1325,9 +1338,10 @@ async function press1View({ panel }) {
       h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), 'Call leads'))),
     res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
     h('div', { class: 'card checks' },
-      check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect Twilio below'),
+      check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect SignalWire below'),
       check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
-      check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls`, 'No agent is set to Available'),
+      check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
+        s.ringsPhones ? 'No Available agent has a phone to ring: set a Cell on the Team page, or connect My phone' : 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
     phoneLine(s),
     messageEditor(s, panel),
