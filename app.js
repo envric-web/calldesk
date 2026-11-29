@@ -959,6 +959,19 @@ async function importLeads(panel, file) {
   render();
 }
 
+// Each lead: Call (you talk to them) or Automated call (they hear the press-1 message; pressing 1 rings whoever is Available).
+const leadButtons = (l, cls = 'btn small') => [
+  h('button', { class: cls + ' primary', disabled: !!call || !l.phone, onclick: () => callLead({ lead: l, name: l.name, phone: l.phone, email: l.email, note: l.source }) }, phoneIcon(), 'Call'),
+  h('button', { class: cls, disabled: !l.phone || !!l.dnc, title: l.dnc ? 'Opted out of calls' : 'Press-1 message with your words (Press-1 calls → What they hear)', onclick: () => automatedCall(l) }, 'Automated call'),
+];
+async function automatedCall(l) {
+  if (!confirm(`Start an automated call to ${l.name || l.phone}? They hear your press-1 message, and if they press 1, the phones of everyone Available ring.`)) return;
+  const { data, error } = await sb.functions.invoke('press1', { body: { action: 'one', panel: route().panel, lead: l.id } });
+  const err = error ? (await error.context?.json?.().catch(() => null))?.error || error.message : data?.error;
+  if (err) return alert(err);
+  toast(`Automated call started to ${l.name || l.phone}`);
+}
+
 async function leadsView({ panel, id }) {
   const tab = id in STATUSES ? id : 'call_now';
   const [leads, cbs] = await Promise.all([
@@ -1000,6 +1013,7 @@ async function leadsView({ panel, id }) {
         const { error } = await sb.from('leads').update({ assigned_to: v || null }).eq('id', l.id);
         if (error) alert(error.message); else { toast(v ? `Sent to ${people[v]}` : 'Lead unassigned'); render(); }
       })) : null,
+      h('div', { class: 'row-actions' }, leadButtons(l)),
       h('span', { class: 'muted small right' }, when(l.created_at)))))
       : empty(tab === 'call_now' ? 'No leads waiting for a first call.' : `No ${tab === 'dead' ? 'dead leads' : STATUSES[tab]} leads.`));
 }
@@ -1017,9 +1031,7 @@ async function leadView({ panel, id }) {
   };
   return h('section', {},
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
-    head(lead.name || lead.phone || 'Lead',
-      h('button', { class: 'btn primary', disabled: !!call,
-        onclick: () => callLead({ lead, name: lead.name, phone: lead.phone, email: lead.email, note: lead.source }) }, phoneIcon(), 'Call now')),
+    head(lead.name || lead.phone || 'Lead', h('div', { class: 'row-actions' }, leadButtons(lead, 'btn'))),
     h('div', { class: 'card kv' },
       kv('Phone', lead.phone), kv('Email', lead.email), kv('Source', lead.source), kv('Added', when(lead.created_at)),
       Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
