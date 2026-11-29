@@ -58,21 +58,13 @@ const iso = ms => new Date(ms).toISOString();
 const tel = p => 'tel:' + (p || '').replace(/[^\d+]/g, '');
 const e164 = p => { const d = (p || '').replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.length === 10 ? '+1' + d : d.length === 11 && d[0] === '1' ? '+' + d : d; };
 const usPhone = p => (p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3'); // +12165550142 → (216) 555-0142
-// Google Voice has no calling API; this official link opens a call with the number filled in (first signed-in Google account)
-// authuser picks the person's own Google account when several are signed in to the browser (the Test button on My phone shows it works)
-const gvAccount = () => myApp.gv_email ? '&authuser=' + encodeURIComponent(myApp.gv_email) : '';
-const gvoice = p => 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(e164(p)) + gvAccount();
-// each person's own Google Voice (My phone): number and Gmail in profiles.gv_number / gv_email; opens in one reused tab
-const openApp = phone => window.open(gvoice(phone), 'phoneapp');
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const initials = n => (n || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1).split('/'); return { panel, view, id }; };
 const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
-const needsApp = () => !phoneReady && !swLine && !myApp.gv_number; // no business line connected and no phone app of their own yet
-// a computer without a phone app connected: calls happen on their own phone, nothing to record here
-const onOwnPhone = () => needsApp() && !!navigator.mediaDevices?.getDisplayMedia;
+const needsApp = () => !phoneReady && !myApp.gv_number; // no cell on My phone yet (the phone the SignalWire line rings)
 const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
@@ -192,7 +184,6 @@ $('#logout').addEventListener('click', () => {
   stopAI();
   stopPhone();
   if (call) stopRecording(call);
-  endShare();
   call = null;
   clearInterval(approvalTimer);
   sb.auth.signOut();
@@ -216,7 +207,7 @@ async function loadPanels() {
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
-  myApp = (await sb.from('profiles').select('gv_number, gv_email, phone_app').eq('id', user.id).maybeSingle()).data || {};
+  myApp = (await sb.from('profiles').select('gv_number').eq('id', user.id).maybeSingle()).data || {};
   swLine = !!(await sb.functions.invoke('press1', { body: { action: 'line' } })).data?.on; // SignalWire connected: Call buttons ring the agent's phone first
   agentStatus = panels[0].status;
   startPhone();
@@ -259,7 +250,7 @@ async function render() {
     h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
   $('#nav').replaceChildren(
     ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text,
-      v === 'phone' && needsApp() ? h('span', { class: 'pill' }, 'Connect') : null)),
+      v === 'phone' && needsApp() ? h('span', { class: 'pill' }, 'Add cell') : null)),
     isAdmin() ? h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls') : '',
     isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
     call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
@@ -324,7 +315,7 @@ async function queueView({ panel }) {
     head(['Call queue ', h('span', { class: 'count' }, items.length)],
       h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
     agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
-    needsApp() ? h('div', { class: 'notice' }, 'No phone app connected, so calls go to your own phone. ', h('a', { href: `#${panel}/phone` }, 'Connect your Google Voice on My phone')) : null,
+    needsApp() ? h('div', { class: 'notice' }, 'No cell number saved yet. ', h('a', { href: `#${panel}/phone` }, 'Add your cell on My phone'), ': it rings when you click Call or a lead presses 1.') : null,
     h('form', { class: 'manual card', onsubmit: e => {
       e.preventDefault();
       const v = e.target.num.value.trim();
@@ -353,13 +344,7 @@ function begin(kind, it) {
     connectPhone(c, it?.pick ? { pick: it.pick } : { To: e164(c.phone), mode: it?.mode || 'direct' });
     return;
   }
-  const ownPhone = onOwnPhone();
-  if (!ownPhone) startRecording(c); // first, while the click still counts as a gesture for the share prompt
-  if (kind === 'out' && c.phone) {
-    if (ownPhone) { dial(c.phone); toast(`Call ${c.phone} from your phone`); } // Windows Phone Link or another phone app can take it
-    else if (navigator.mediaDevices?.getDisplayMedia) openApp(c.phone); // their Google Voice, number filled in
-    else dial(c.phone); // phones: the dialer
-  }
+  if (kind === 'out' && c.phone) { dial(c.phone); toast(`Call ${c.phone} from your phone`); } // no phone line yet: their own phone (Phone Link on a Windows PC)
   go('call');
 }
 
@@ -367,38 +352,6 @@ function noteRec(c, text) {
   c.recNote = text;
   const el = $('#recnote');
   if (el && call === c) { el.textContent = text; el.hidden = false; }
-}
-
-// Browser recording of a Google Voice call: that tab's audio (them) + the microphone (you). Chrome/Edge on a computer.
-// The tab share is asked for once and kept for the session, so later calls start recording without asking again.
-let shared = null;
-function endShare() {
-  if (shared) [shared.tab, shared.mic].forEach(s => s?.getTracks().forEach(t => t.stop()));
-  shared = null;
-}
-
-async function startRecording(c) {
-  if (c.rec) return;
-  if (!navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder) return noteRec(c, 'Not recording. Recording needs Chrome or Edge on a computer.');
-  if (!shared?.tab.getAudioTracks().some(t => t.readyState === 'live')) {
-    endShare();
-    let tab;
-    try { tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, selfBrowserSurface: 'exclude' }); }
-    catch { return noteRec(c, 'Not recording. Share the Google Voice tab when asked to record.'); }
-    const mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
-    shared = { tab, mic };
-    tab.getVideoTracks()[0]?.addEventListener('ended', () => { if (shared?.tab === tab) endShare(); }); // "Stop sharing" clicked
-  }
-  if (call !== c || c.ended) return; // call ended while choosing
-  const { tab, mic } = shared, ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
-  for (const s of [tab, mic]) if (s?.getAudioTracks().length) ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(dest);
-  const chunks = [], rec = new MediaRecorder(dest.stream, { audioBitsPerSecond: 32000 });
-  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  rec.start(5000);
-  c.rec = { rec, chunks, ctx };
-  const theirs = tab.getAudioTracks().length;
-  noteRec(c, !theirs ? '● Recording your voice only. Next time, tick “Share tab audio” to record theirs.'
-    : mic ? '● Recording. Say: “Just so you know, this call is recorded.”' : '● Recording their voice only. Allow the microphone to record yours.');
 }
 
 function stopRecording(c) {
@@ -444,7 +397,7 @@ function wavBase64(f32, rate) {
   return btoa(bin);
 }
 
-function startAI(c, streams = [shared?.tab, shared?.mic]) {
+function startAI(c, streams = []) { // streams: the Twilio browser phone's two sides
   if (ai || call !== c || !c.live) return;
   const srcs = streams.filter(s => s?.getAudioTracks?.().length);
   if (!srcs.length) return;
@@ -512,7 +465,7 @@ function drawAI() {
 }
 
 // ---------- in-app phone: Twilio browser calling through the `voice` Edge Function ----------
-// Without Twilio secrets the token request fails and everything stays on the Google Voice flow.
+// Without Twilio secrets the token request fails and calls go through SignalWire (or the person's own phone).
 
 async function voice(action, extra = {}) {
   const { data, error } = await sb.functions.invoke('voice', { body: { action, panel: route().panel, ...extra } });
@@ -772,10 +725,8 @@ function pickup() {
   const c = call;
   c.live = true;
   c.pickedAt = Date.now();
-  const recording = c.rec || onOwnPhone() ? null : startRecording(c); // normally already recording since Call now; this retries in the same click
   focusNext = '.end';
   render();
-  return Promise.resolve(recording).then(() => startAI(c));
 }
 
 // Ends the live call: logs it right away, then saves the recording to it. The wrap-up adds the outcome later.
@@ -846,12 +797,10 @@ async function callView() {
         call.sw && !call.ended ? h('p', { class: 'muted small' }, 'Answer on your phone and press 1. Hang up on your phone to end the call.') : null,
         call.tw || call.sw ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
-          onOwnPhone() ? null : h('button', { class: 'ctl', onclick: () => call.phone && openApp(call.phone) }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
         state === 'ready' && !call.tw && !call.sw ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
-          h('p', { class: 'muted small' }, onOwnPhone() ? 'Call them from your phone, tap this when they answer, and take notes here.'
-            : `Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.`),
+          h('p', { class: 'muted small' }, 'Call them from your phone, tap this when they answer, and take notes here.'),
         ] : null,
         state === 'live' && !call.tw && !call.sw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
@@ -1142,55 +1091,40 @@ async function recordingsView({ panel }) {
 
 // ---------- team (admins): approve sign-ups, roles, names, remove ----------
 
-// My phone: each person connects their own free Google Voice (US only), one person per account.
-// Google Voice has no API, so "connected" means the number and Gmail are saved here; Test opens it to check.
+// My phone: each person saves their own cell number (profiles.gv_number: the column name is historical).
+// It's the phone the SignalWire line rings: when they click Call (then the customer is dialed) and when a lead presses 1 or a customer calls.
 async function phoneView() {
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), num = e164(f.get('num').trim()), email = f.get('email').trim().toLowerCase();
-    if (!/^\+1\d{10}$/.test(num)) return alert('Enter your Google Voice number: 10 digits, like (216) 555-0123.');
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return alert('That email address doesn’t look right.');
-    const { data, error } = await sb.from('profiles').update({ phone_app: 'gv', gv_number: num, gv_email: email || null }).eq('id', user.id).select('gv_number, gv_email, phone_app');
+    const num = e164(new FormData(e.target).get('num').trim());
+    if (!/^\+1\d{10}$/.test(num)) return alert('Enter your cell number: 10 digits, like (216) 555-0123.');
+    const { data, error } = await sb.from('profiles').update({ gv_number: num, gv_email: null, phone_app: null }).eq('id', user.id).select('gv_number');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ''}.`);
     myApp = data[0];
-    toast('Google Voice connected');
+    toast('Cell number saved');
     render();
   };
-  const disconnect = async () => {
-    if (!confirm('Disconnect your Google Voice from Call Desk? Your Google Voice account itself stays as it is.')) return;
-    const { error } = await sb.from('profiles').update({ phone_app: null, gv_number: null, gv_email: null }).eq('id', user.id);
+  const remove = async () => {
+    if (!confirm('Remove your cell number? Call Desk won’t be able to ring you.')) return;
+    const { error } = await sb.from('profiles').update({ gv_number: null }).eq('id', user.id);
     if (error) return alert(error.message);
     myApp = {};
-    toast('Google Voice disconnected');
+    toast('Cell number removed');
     render();
   };
   const form = h('form', { class: 'form', onsubmit: save },
-    h('ol', {},
-      h('li', {}, 'Open ', h('a', { href: 'https://voice.google.com/', target: '_blank', rel: 'noopener' }, 'voice.google.com'),
-        ' and sign in with your own personal Gmail. Work accounts (like name@yourbusiness.com) have to pay. US only: outside the US, Google says “not supported in your country”.'),
-      h('li', {}, 'Pick a free number (try 216, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'),
-      h('li', {}, 'Type that number and Gmail below and click Connect.')),
-    label('Your Google Voice number', h('input', { name: 'num', type: 'tel', required: true, maxlength: 20, placeholder: '(216) 555-0123', value: usPhone(myApp.gv_number), autocomplete: 'off' }), true),
-    label('Gmail you use for Google Voice (opens the right Google account)', h('input', { name: 'email', type: 'email', maxlength: 120, placeholder: 'you@gmail.com', value: myApp.gv_email || '', autocomplete: 'off' })),
-    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, myApp.gv_number ? 'Save' : 'Connect')));
+    label('Your cell number', h('input', { name: 'num', type: 'tel', required: true, maxlength: 20, placeholder: '(216) 555-0123', value: usPhone(myApp.gv_number), autocomplete: 'tel' }), true),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, myApp.gv_number ? 'Save' : 'Add my cell')));
   const check = (ok, text) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), text);
   return h('section', {},
     head('My phone'),
     h('div', { class: 'card press1-msg' },
-      h('div', { class: 'eyebrow' }, myApp.gv_number ? 'Google Voice (free)' : 'Connect your Google Voice (free, US only)'),
-      myApp.gv_number ? [
-        check(true, `Connected: Google Voice ${usPhone(myApp.gv_number)}${myApp.gv_email ? ' on ' + myApp.gv_email : ''}`),
-        h('p', { class: 'muted small' }, 'Call buttons open your Google Voice with the number filled in: press call there. Customers see your Google Voice number. To record, pick the Google Voice tab when Chrome asks and turn on “Share tab audio”.'),
-        h('div', { class: 'actions' },
-          h('a', { class: 'btn', href: 'https://voice.google.com/u/0/calls?' + gvAccount().slice(1), target: 'phoneapp' }, 'Test: open my Google Voice'),
-          h('button', { class: 'btn ghost', onclick: disconnect }, 'Disconnect')),
-        h('details', {}, h('summary', { class: 'muted small' }, 'Change number or email'), form),
-      ] : [
-        check(false, 'Not connected yet'),
-        form,
-        h('p', { class: 'muted small' }, 'Until you connect one, Call buttons open your own phone’s dialer (on a Windows PC, Phone Link can place the call on your phone).'),
-      ]),
-    phoneReady ? h('p', { class: 'muted small' }, 'The business phone line is connected, so calls from Call Desk go through it. Your Google Voice is the backup.') : null);
+      h('div', { class: 'eyebrow' }, 'Your cell'),
+      check(!!myApp.gv_number, myApp.gv_number ? `Saved: ${usPhone(myApp.gv_number)}` : 'No cell number yet'),
+      h('p', { class: 'muted small' }, 'When you click Call, this phone rings first: answer, press 1, and Call Desk dials the customer from the business number and records the call. It also rings when a lead presses 1 or a customer calls the business number while you’re Available.'),
+      myApp.gv_number ? [h('details', {}, h('summary', { class: 'muted small' }, 'Change number'), form),
+        h('div', { class: 'actions' }, h('button', { class: 'btn ghost', onclick: remove }, 'Remove'))] : form,
+      swLine ? null : h('p', { class: 'muted small' }, 'The SignalWire phone line isn’t connected yet, so for now Call buttons open your own phone’s dialer.')));
 }
 
 async function teamView({ panel }) {
@@ -1236,8 +1170,7 @@ async function teamView({ panel }) {
       const p = byId[m.user_id] || {}, self = m.user_id === user.id, label = m.name || p.name || p.email || 'Unnamed';
       return h('div', { class: 'row' },
         h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }),
-        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell ? `cell ${m.cell}` : 'no cell',
-          p.gv_number ? `Google Voice ${usPhone(p.gv_number)}` : 'No Google Voice connected'].filter(Boolean).join(' · '))),
+        h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell || p.gv_number ? `cell ${m.cell || usPhone(p.gv_number)}` : 'no cell'].filter(Boolean).join(' · '))),
         h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
         h('button', { class: 'btn small ghost', onclick: setCell(m) }, 'Cell'),
         self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
@@ -1283,7 +1216,7 @@ function phoneLine(s) {
   const name = s.provider === 'twilio' ? 'Twilio' : 'SignalWire';
   return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, `Phone line (${name})`),
     s.configured ? h('p', {}, `Connected: ${s.number}`) : null,
-    s.ringsPhones ? h('p', { class: 'muted small' }, 'When a lead presses 1, or someone calls this number, the phones of everyone set to Available ring (their Cell on the Team page, or their My phone number). The first to press 1 gets the caller, and the call is recorded to Saved Call Recordings.') : null,
+    s.ringsPhones ? h('p', { class: 'muted small' }, 'When a lead presses 1, or someone calls this number, the phones of everyone set to Available ring (the cell they saved on My phone). The first to press 1 gets the caller, and the call is recorded to Saved Call Recordings.') : null,
     s.configured ? h('details', {}, h('summary', { class: 'muted small' }, 'Switch SignalWire account'), sw) : sw,
     h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
 }
@@ -1357,7 +1290,7 @@ async function press1View({ panel }) {
       check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect SignalWire below'),
       check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
-        s.ringsPhones ? 'No Available agent has a phone to ring: set a Cell on the Team page, or connect My phone' : 'No agent is set to Available'),
+        s.ringsPhones ? 'No Available agent has a phone to ring: each person adds their cell on My phone' : 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
     phoneLine(s),
     messageEditor(s, panel),
