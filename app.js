@@ -1236,15 +1236,14 @@ function phoneLine(s) {
     h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
 }
 
-// The section's press-1 words (panels.ivr_from, ivr_end, ivr_callback). Kept short: "Hi, this is an automated call from {from}. Press 9…" (fixed, the law), the call-back number, then the last line.
+// The section's press-1 script, said word for word (owner's choice): the first line (panels.ivr_from) then the last line (ivr_end). Nothing is added.
 function messageEditor(s, panel) {
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), from = f.get('from').trim(), end = f.get('end').trim(), callback = f.get('callback').trim();
+    const f = new FormData(e.target), from = f.get('from').trim(), end = f.get('end').trim();
     // pressing 1 is the only way through, so a last line that never says it strands the caller
     if (end && !/\b(1|one)\b/i.test(end) && !confirm('Your last line doesn\'t mention pressing 1, and pressing 1 is how they reach you. Save anyway?')) return;
-    if (callback && !/^\+\d{10,15}$/.test(e164(callback))) return alert('That call-back number doesn\'t look like a phone number. Use 10 digits, like (216) 555-0123.');
-    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: null, ivr_text: null, ivr_end: end || null, ivr_callback: callback ? e164(callback) : null }).eq('id', panel).select('id');
+    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: null, ivr_text: null, ivr_end: end || null }).eq('id', panel).select('id');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
     toast('Saved: press-1 calls and IVR First use it now');
     render();
@@ -1257,11 +1256,10 @@ function messageEditor(s, panel) {
     h('div', { class: 'eyebrow' }, 'What they hear'),
     h('p', { class: 'quote' }, `“${s.message || '…'}”`),
     label('Who the call is from', h('input', { name: 'from', maxlength: 120, placeholder: s.fromPlaceholder || '', value: s.from || '' })),
-    h('p', { class: 'muted small' }, 'Your real business name. The call opens with “Hi, this is an automated call from [this name]. Press 9 at any time to stop these calls.” The law requires saying who is calling and a way to stop, so that part is fixed.'),
+    h('p', { class: 'muted small' }, 'Said first, word for word.'),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
-    h('p', { class: 'muted small' }, 'Tell them to press 1: that key connects them.'),
-    label('Call-back number', h('input', { name: 'callback', type: 'tel', maxlength: 30, placeholder: s.defaultCallback || 'Your phone line number, once connected', value: s.callback || '' })),
-    h('p', { class: 'muted small' }, 'A number that reaches this business. The law requires the call to say it, so it is read out right before the last line. Leave any box blank to use the default shown in it.'),
+    h('p', { class: 'muted small' }, 'Said right after: the key to press. Pressing 1 connects them; pressing 9 always stops future calls.'),
+    h('p', { class: 'muted small' }, 'Automated calls are expected to say who is calling, a number to call back, and how to stop the calls (like “press 9 to stop these calls”). Put those in your own words above.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
 
