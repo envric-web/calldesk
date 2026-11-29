@@ -1054,12 +1054,24 @@ async function leadView({ panel, id }) {
 // ---------- calls + recordings ----------
 
 function player(c) {
-  return h('div', { class: 'player' }, h('button', { class: 'btn small', onclick: async e => {
-    const box = e.currentTarget.parentElement;
+  return h('div', { class: 'player row-actions' }, h('button', { class: 'btn small', onclick: async e => {
+    const btn = e.currentTarget;
     const { data, error } = await sb.storage.from('recordings').createSignedUrl(c.recording_url, 3600);
     if (error) return alert(error.message);
-    box.replaceChildren(h('audio', { controls: true, autoplay: true, src: data.signedUrl }));
-  } }, '▶ Play recording'));
+    btn.replaceWith(h('audio', { controls: true, autoplay: true, src: data.signedUrl }));
+  } }, '▶ Play recording'),
+    c.user_id === user.id || isAdmin() ? h('button', { class: 'btn small ghost', onclick: () => deleteRecording(c) }, 'Delete recording') : null);
+}
+
+// Same rule as the storage policy: your own calls' recordings, or any in the section for admins. The call and its notes stay.
+async function deleteRecording(c) {
+  if (!confirm('Delete this call recording for good? It can’t be undone. The call, its outcome and notes stay.')) return;
+  const { error } = await sb.storage.from('recordings').remove([c.recording_url]);
+  if (error) return alert(`Couldn't delete the recording: ${error.message}`);
+  const { data, error: e2 } = await sb.from('calls').update({ recording_url: null }).eq('id', c.id).select('id');
+  if (e2 || !data?.length) return alert(`The recording was deleted, but the call didn't update${e2 ? ': ' + e2.message : ''}.`);
+  toast('Recording deleted');
+  render();
 }
 
 function callRow(c) {
