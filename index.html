@@ -384,6 +384,7 @@
   .modes { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
   .modes legend { margin-bottom: 8px; }
   .mode { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; font-size: 14px; color: var(--muted); }
+  .mode input { width: auto; flex: none; margin: 2px 0 0; } /* the global input rule would stretch the radio across the row */
   .mode strong { color: var(--ink); }
   .mode em { font-style: normal; font-size: 11px; font-weight: 700; color: var(--blue-ink); text-transform: uppercase; letter-spacing: .05em; }
   .mode:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
