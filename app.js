@@ -1282,7 +1282,7 @@ async function press1View({ panel }) {
     q(sb.from('calls').select('*').eq('panel_id', panel).eq('kind', 'ivr').order('created_at', { ascending: false }).limit(100)),
   ]);
   const s = res.data || {}, n = Math.min(s.agents || 0, s.eligible || 0);
-  const ready = s.configured && s.windowOpen && n > 0;
+  const ready = s.configured && n > 0;
   const check = (ok, yes, no) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), ok ? yes : no);
   const start = async e => {
     const btn = e.currentTarget;
@@ -1303,7 +1303,6 @@ async function press1View({ panel }) {
     res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
     h('div', { class: 'card checks' },
       check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect SignalWire below'),
-      check(s.windowOpen, 'Inside calling hours', 'Outside calling hours: 12–8 PM Eastern, Monday–Saturday'),
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
         s.ringsPhones ? 'No Available agent has a phone to ring: each person adds their cell on My phone' : 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with written consent to automated calls, a phone number, and Call Now or Left Voicemail')),
