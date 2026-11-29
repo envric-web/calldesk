@@ -1103,9 +1103,9 @@ async function phoneView() {
     ['Pick a free number (try 216, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'],
     ['Type that number and Gmail below and click Connect.'],
   ] : [
-    ['Open ', link('textnow'), ' and sign up free (or sign in) with your own account: email, Google or Apple. Works in the US and Canada.'],
-    ['When TextNow asks, pick your free number (try 216).'],
-    ['Type that number and the email you sign in with below and click Connect. Stay signed in to TextNow in this browser.'],
+    ['New to TextNow? Open ', link('textnow'), ', click Sign Up Free and scan the QR code with your phone: sign-up happens in the free TextNow phone app, where you pick your free number (try 216). Works in the US and Canada.'],
+    ['On this computer, sign in at ', h('a', { href: APPS.textnow.home, target: 'phoneapp' }, 'textnow.com/messaging'), ' with the same account, stay signed in, and allow the microphone when it asks (needed for calls).'],
+    ['Type your TextNow number (and the email you sign in with) below and click Connect.'],
   ];
   const save = async e => {
     e.preventDefault();
