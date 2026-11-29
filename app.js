@@ -1129,7 +1129,7 @@ async function phoneView() {
       h('p', { class: 'muted small' }, 'When you click Call, this phone rings first: answer, press 1, and Call Desk dials the customer from the business number and records the call. It also rings when a lead presses 1 or a customer calls the business number while you’re Available.'),
       myApp.gv_number ? [h('details', {}, h('summary', { class: 'muted small' }, 'Change number'), form),
         h('div', { class: 'actions' }, h('button', { class: 'btn ghost', onclick: remove }, 'Remove'))] : form,
-      swLine ? null : h('p', { class: 'muted small' }, 'The SignalWire phone line isn’t connected yet, so for now Call buttons open your own phone’s dialer.')));
+      swLine ? null : h('p', { class: 'muted small' }, 'The phone line isn’t connected yet, so for now Call buttons open your own phone’s dialer.')));
 }
 
 async function teamView({ panel }) {
@@ -1221,12 +1221,20 @@ function phoneLine(s) {
     text('sid', 'Account SID', { placeholder: 'AC…' }),
     text('authToken', 'Auth Token', { type: 'password' }),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
-  const name = s.provider === 'twilio' ? 'Twilio' : 'SignalWire';
+  // Vonage (owner, 2026-11-29): no ID upload; Connect makes the calling app and points the bought number here.
+  const vo = h('form', { class: 'form', onsubmit: connect },
+    h('p', { class: 'muted small' }, 'Vonage dashboard home page: copy the API key and API secret here. Buy a US number in Vonage first (Numbers → Buy numbers). Call Desk sets up the rest.'),
+    text('vonageKey', 'API key'),
+    text('vonageSecret', 'API secret', { type: 'password' }),
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Connect')));
+  const name = { twilio: 'Twilio', vonage: 'Vonage', signalwire: 'SignalWire' }[s.provider] ?? 'not connected';
+  const more = (title, form) => h('details', {}, h('summary', { class: 'muted small' }, title), form);
   return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, `Phone line (${name})`),
     s.configured ? h('p', {}, `Connected: ${s.number}`) : null,
     s.ringsPhones ? h('p', { class: 'muted small' }, 'When a lead presses 1, or someone calls this number, the phones of everyone set to Available ring (the cell they saved on My phone). The first to press 1 gets the caller, and the call is recorded to Saved Call Recordings.') : null,
-    s.configured ? h('details', {}, h('summary', { class: 'muted small' }, 'Switch SignalWire account'), sw) : sw,
-    h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
+    s.provider === 'vonage' && s.configured ? more('Switch Vonage account', vo) : vo,
+    more(s.provider === 'signalwire' ? 'Switch SignalWire account' : 'Use SignalWire instead', sw),
+    more('Use Twilio instead', tw));
 }
 
 // The section's press-1 script, said word for word (owner's choice): "What they hear" (panels.ivr_text) then "What they hear last" (ivr_end). Nothing is added.
@@ -1282,7 +1290,7 @@ async function press1View({ panel }) {
       h('button', { class: 'btn primary', disabled: !ready, onclick: start }, phoneIcon(), 'Call leads'))),
     res.error ? h('div', { class: 'error' }, 'Could not check the dialer: ', res.error.message) : null,
     h('div', { class: 'card checks' },
-      check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect SignalWire below'),
+      check(s.configured, 'Phone line connected', 'Phone line not connected yet: connect it below'),
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
         s.ringsPhones ? 'No Available agent has a phone to ring: each person adds their cell on My phone' : 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with a phone number, tagged Call Now or Left Voicemail, and not opted out')),
