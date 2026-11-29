@@ -1236,41 +1236,31 @@ function phoneLine(s) {
     h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
 }
 
-// The section's own press-1 words (panels.ivr_from, ivr_start, ivr_text, ivr_end, ivr_callback). The server always adds "Press 9 to stop" after the opening.
-const openingFor = name => `Hi, this is an automated call from ${name}.`; // same as defaultStart in the functions' logic.ts
+// The section's press-1 words (panels.ivr_from, ivr_end, ivr_callback). Kept short: "Hi, this is an automated call from {from}. Press 9…" (fixed, the law), the call-back number, then the last line.
 function messageEditor(s, panel) {
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), from = f.get('from').trim(), start = f.get('start').trim(), text = f.get('text').trim(), end = f.get('end').trim(), callback = f.get('callback').trim();
-    const name = from || s.fromPlaceholder || '';
-    // the law requires naming who is calling; the server also falls back to the default opening if the name is missing
-    if (start && !start.toLowerCase().includes(name.toLowerCase())) return alert(`Your opening has to include your business name ("${name}") so people know who is calling. Add it to the opening, or change the "Who the call is from" box to match.`);
+    const f = new FormData(e.target), from = f.get('from').trim(), end = f.get('end').trim(), callback = f.get('callback').trim();
     // pressing 1 is the only way through, so a last line that never says it strands the caller
     if (end && !/\b(1|one)\b/i.test(end) && !confirm('Your last line doesn\'t mention pressing 1, and pressing 1 is how they reach you. Save anyway?')) return;
     if (callback && !/^\+\d{10,15}$/.test(e164(callback))) return alert('That call-back number doesn\'t look like a phone number. Use 10 digits, like (216) 555-0123.');
-    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: start || null, ivr_text: text || null, ivr_end: end || null, ivr_callback: callback ? e164(callback) : null }).eq('id', panel).select('id');
+    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: null, ivr_text: null, ivr_end: end || null, ivr_callback: callback ? e164(callback) : null }).eq('id', panel).select('id');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
     toast('Saved: press-1 calls and IVR First use it now');
     render();
   };
   if (!isOwner()) return h('div', { class: 'card press1-msg' }, // other admins see the message but can't change it
     h('div', { class: 'eyebrow' }, 'What they hear'),
-    s.start ? h('p', { class: 'muted' }, `“${s.start}`) : null,
-    h('p', { class: 'quote' }, s.text || s.defaultText || '…'),
-    s.end ? h('p', { class: 'muted' }, `${s.end}”`) : null,
+    h('p', { class: 'quote' }, `“${s.message || '…'}”`),
     h('p', { class: 'muted small' }, 'Only the owner account can change this.'));
-  const saysFrom = s.from || s.fromPlaceholder || '…';
   return h('form', { class: 'card press1-msg', onsubmit: save },
     h('div', { class: 'eyebrow' }, 'What they hear'),
-    label('Who the call is from', h('input', { name: 'from', maxlength: 120, placeholder: s.fromPlaceholder || '', value: s.from || '',
-      oninput: e => { e.target.form.start.placeholder = openingFor(e.target.value.trim() || s.fromPlaceholder || '…'); } })),
-    h('p', { class: 'muted small' }, 'Your real business name.'),
-    label('What they hear first', h('input', { name: 'start', maxlength: 150, placeholder: openingFor(saysFrom), value: s.startText || '' })),
-    h('p', { class: 'muted small' }, 'Must include the business name above. Right after it, the call always says “Press 9 at any time to stop these calls.” The law requires naming who is calling and a way to stop, so that line can\'t be removed. Keep the opening short so the press 9 line comes quickly.'),
-    label('Your message', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
+    h('p', { class: 'quote' }, `“${s.message || '…'}”`),
+    label('Who the call is from', h('input', { name: 'from', maxlength: 120, placeholder: s.fromPlaceholder || '', value: s.from || '' })),
+    h('p', { class: 'muted small' }, 'Your real business name. The call opens with “Hi, this is an automated call from [this name]. Press 9 at any time to stop these calls.” The law requires saying who is calling and a way to stop, so that part is fixed.'),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
     h('p', { class: 'muted small' }, 'Tell them to press 1: that key connects them.'),
-    label('Call-back number', h('input', { name: 'callback', type: 'tel', maxlength: 30, placeholder: s.defaultCallback || 'Your Twilio number, once connected', value: s.callback || '' })),
+    label('Call-back number', h('input', { name: 'callback', type: 'tel', maxlength: 30, placeholder: s.defaultCallback || 'Your phone line number, once connected', value: s.callback || '' })),
     h('p', { class: 'muted small' }, 'A number that reaches this business. The law requires the call to say it, so it is read out right before the last line. Leave any box blank to use the default shown in it.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
