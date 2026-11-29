@@ -62,16 +62,8 @@ const usPhone = p => (p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3
 // authuser picks the person's own Google account when several are signed in to the browser (the Test button on My phone shows it works)
 const gvAccount = () => myApp.gv_email ? '&authuser=' + encodeURIComponent(myApp.gv_email) : '';
 const gvoice = p => 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(e164(p)) + gvAccount();
-// each person's free phone app (My phone): profiles.phone_app, with its number and sign-in email in gv_number / gv_email
-const APPS = { gv: { name: 'Google Voice', home: 'https://voice.google.com/' }, textnow: { name: 'TextNow', home: 'https://www.textnow.com/messaging' } };
-const appName = (a = myApp.phone_app) => APPS[a === 'textnow' ? 'textnow' : 'gv'].name;
-// opens the person's app in one reused tab; TextNow has no link that fills in a number, so the number is copied for them to paste
-function openApp(phone) {
-  if (myApp.phone_app !== 'textnow') return window.open(gvoice(phone), 'phoneapp');
-  navigator.clipboard?.writeText(e164(phone)).catch(() => {});
-  window.open(APPS.textnow.home, 'phoneapp');
-  toast('Number copied: paste it in TextNow and press call');
-}
+// each person's own Google Voice (My phone): number and Gmail in profiles.gv_number / gv_email; opens in one reused tab
+const openApp = phone => window.open(gvoice(phone), 'phoneapp');
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const initials = n => (n || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1).split('/'); return { panel, view, id }; };
@@ -331,7 +323,7 @@ async function queueView({ panel }) {
     head(['Call queue ', h('span', { class: 'count' }, items.length)],
       h('button', { class: 'btn', disabled: !!call, onclick: () => begin('in') }, phoneIcon(), 'Log incoming call')),
     agentStatus !== 'available' ? h('div', { class: 'notice' }, `You're on ${AGENT[agentStatus]}. Switch to Available to take calls from the queue.`) : null,
-    needsApp() ? h('div', { class: 'notice' }, 'No phone app connected, so calls go to your own phone. ', h('a', { href: `#${panel}/phone` }, 'Connect your TextNow or Google Voice on My phone')) : null,
+    needsApp() ? h('div', { class: 'notice' }, 'No phone app connected, so calls go to your own phone. ', h('a', { href: `#${panel}/phone` }, 'Connect your Google Voice on My phone')) : null,
     h('form', { class: 'manual card', onsubmit: e => {
       e.preventDefault();
       const v = e.target.num.value.trim();
@@ -363,7 +355,7 @@ function begin(kind, it) {
   if (!ownPhone) startRecording(c); // first, while the click still counts as a gesture for the share prompt
   if (kind === 'out' && c.phone) {
     if (ownPhone) { dial(c.phone); toast(`Call ${c.phone} from your phone`); } // Windows Phone Link or another phone app can take it
-    else if (navigator.mediaDevices?.getDisplayMedia) openApp(c.phone); // their Google Voice (number filled in) or TextNow (number copied)
+    else if (navigator.mediaDevices?.getDisplayMedia) openApp(c.phone); // their Google Voice, number filled in
     else dial(c.phone); // phones: the dialer
   }
   go('call');
@@ -375,7 +367,7 @@ function noteRec(c, text) {
   if (el && call === c) { el.textContent = text; el.hidden = false; }
 }
 
-// Browser recording of a Google Voice or TextNow call: that tab's audio (them) + the microphone (you). Chrome/Edge on a computer.
+// Browser recording of a Google Voice call: that tab's audio (them) + the microphone (you). Chrome/Edge on a computer.
 // The tab share is asked for once and kept for the session, so later calls start recording without asking again.
 let shared = null;
 function endShare() {
@@ -390,7 +382,7 @@ async function startRecording(c) {
     endShare();
     let tab;
     try { tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, selfBrowserSurface: 'exclude' }); }
-    catch { return noteRec(c, `Not recording. Share the ${appName()} tab when asked to record.`); }
+    catch { return noteRec(c, 'Not recording. Share the Google Voice tab when asked to record.'); }
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
     shared = { tab, mic };
     tab.getVideoTracks()[0]?.addEventListener('ended', () => { if (shared?.tab === tab) endShare(); }); // "Stop sharing" clicked
@@ -810,12 +802,12 @@ async function callView() {
         call.tw ? phoneControls(call) : null,
         call.tw ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
-          onOwnPhone() ? null : h('button', { class: 'ctl', onclick: () => call.phone && openApp(call.phone) }, phoneIcon(), appName()),
+          onOwnPhone() ? null : h('button', { class: 'ctl', onclick: () => call.phone && openApp(call.phone) }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
         state === 'ready' && !call.tw ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
           h('p', { class: 'muted small' }, onOwnPhone() ? 'Call them from your phone, tap this when they answer, and take notes here.'
-            : `Tap when they answer. First call today? When Chrome asks, pick the ${appName()} tab and tick “Share tab audio”.`),
+            : `Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.`),
         ] : null,
         state === 'live' && !call.tw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
@@ -1106,81 +1098,61 @@ async function recordingsView({ panel }) {
 
 // ---------- team (admins): approve sign-ups, roles, names, remove ----------
 
-// My phone: everyone connects their own free phone app, TextNow (US + Canada) or Google Voice (US only), one person per account.
-// Neither app has an API, so "connected" means the app, number and sign-in email are saved here; Test opens the app to check it.
+// My phone: each person connects their own free Google Voice (US only), one person per account.
+// Google Voice has no API, so "connected" means the number and Gmail are saved here; Test opens it to check.
 async function phoneView() {
-  const link = a => h('a', { href: a === 'gv' ? 'https://voice.google.com/' : 'https://www.textnow.com/', target: '_blank', rel: 'noopener' }, a === 'gv' ? 'voice.google.com' : 'textnow.com');
-  const STEPS = a => a === 'gv' ? [
-    ['Open ', link('gv'), ' and sign in with your own personal Gmail. Work accounts (like name@yourbusiness.com) have to pay. US only: outside the US, Google says “not supported in your country”.'],
-    ['Pick a free number (try 216, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'],
-    ['Type that number and Gmail below and click Connect.'],
-  ] : [
-    ['New to TextNow? Open ', link('textnow'), ', click Sign Up Free and scan the QR code with your phone: sign-up happens in the free TextNow phone app, where you pick your free number (try 216). Works in the US and Canada.'],
-    ['On this computer, sign in at ', h('a', { href: APPS.textnow.home, target: 'phoneapp' }, 'textnow.com/messaging'), ' with the same account, stay signed in, and allow the microphone when it asks (needed for calls).'],
-    ['Type your TextNow number (and the email you sign in with) below and click Connect.'],
-  ];
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), app = f.get('app') === 'gv' ? 'gv' : 'textnow', num = e164(f.get('num').trim()), email = f.get('email').trim().toLowerCase();
-    if (!/^\+1\d{10}$/.test(num)) return alert(`Enter your ${appName(app)} number: 10 digits, like (216) 555-0123.`);
+    const f = new FormData(e.target), num = e164(f.get('num').trim()), email = f.get('email').trim().toLowerCase();
+    if (!/^\+1\d{10}$/.test(num)) return alert('Enter your Google Voice number: 10 digits, like (216) 555-0123.');
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return alert('That email address doesn’t look right.');
-    const { data, error } = await sb.from('profiles').update({ phone_app: app, gv_number: num, gv_email: email || null }).eq('id', user.id).select('gv_number, gv_email, phone_app');
+    const { data, error } = await sb.from('profiles').update({ phone_app: 'gv', gv_number: num, gv_email: email || null }).eq('id', user.id).select('gv_number, gv_email, phone_app');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ''}.`);
     myApp = data[0];
-    toast(`${appName(app)} connected`);
+    toast('Google Voice connected');
     render();
   };
   const disconnect = async () => {
-    if (!confirm(`Disconnect your ${appName()} from Call Desk? Your ${appName()} account itself stays as it is.`)) return;
+    if (!confirm('Disconnect your Google Voice from Call Desk? Your Google Voice account itself stays as it is.')) return;
     const { error } = await sb.from('profiles').update({ phone_app: null, gv_number: null, gv_email: null }).eq('id', user.id);
     if (error) return alert(error.message);
     myApp = {};
-    toast('Phone app disconnected');
+    toast('Google Voice disconnected');
     render();
   };
-  const steps = h('ol', {}),
-    num = label('', h('input', { name: 'num', type: 'tel', required: true, maxlength: 20, placeholder: '(216) 555-0123', value: usPhone(myApp.gv_number), autocomplete: 'off' }), true),
-    email = label('', h('input', { name: 'email', type: 'email', maxlength: 120, placeholder: 'you@gmail.com', value: myApp.gv_email || '', autocomplete: 'off' }));
-  const showApp = a => {
-    steps.replaceChildren(...STEPS(a).map(parts => h('li', {}, ...parts)));
-    num.firstChild.textContent = `Your ${appName(a)} number`;
-    email.firstChild.textContent = a === 'gv' ? 'Gmail you use for Google Voice (opens the right Google account)' : 'Email you sign in to TextNow with (optional)';
-  };
-  const pick = myApp.phone_app === 'gv' ? 'gv' : 'textnow'; // TextNow first: it also works in Canada
-  showApp(pick);
   const form = h('form', { class: 'form', onsubmit: save },
-    h('fieldset', { class: 'modes' }, h('legend', { class: 'eyebrow' }, 'Your phone app'),
-      ...['textnow', 'gv'].map(a => h('label', { class: 'mode' }, h('input', { type: 'radio', name: 'app', value: a, checked: a === pick, onchange: () => showApp(a) }),
-        h('span', {}, h('strong', {}, appName(a)), a === 'gv' ? ' (US only)' : ' (US and Canada)')))),
-    steps, num, email,
+    h('ol', {},
+      h('li', {}, 'Open ', h('a', { href: 'https://voice.google.com/', target: '_blank', rel: 'noopener' }, 'voice.google.com'),
+        ' and sign in with your own personal Gmail. Work accounts (like name@yourbusiness.com) have to pay. US only: outside the US, Google says “not supported in your country”.'),
+      h('li', {}, 'Pick a free number (try 216, then 440, 330 or 234) and confirm it with the code Google texts to your cell.'),
+      h('li', {}, 'Type that number and Gmail below and click Connect.')),
+    label('Your Google Voice number', h('input', { name: 'num', type: 'tel', required: true, maxlength: 20, placeholder: '(216) 555-0123', value: usPhone(myApp.gv_number), autocomplete: 'off' }), true),
+    label('Gmail you use for Google Voice (opens the right Google account)', h('input', { name: 'email', type: 'email', maxlength: 120, placeholder: 'you@gmail.com', value: myApp.gv_email || '', autocomplete: 'off' })),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, myApp.gv_number ? 'Save' : 'Connect')));
   const check = (ok, text) => h('div', { class: 'check ' + (ok ? 'ok' : 'no') }, h('span', { 'aria-hidden': 'true' }, ok ? '✓' : '✕'), text);
-  const tn = myApp.phone_app === 'textnow';
   return h('section', {},
     head('My phone'),
     h('div', { class: 'card press1-msg' },
-      h('div', { class: 'eyebrow' }, myApp.gv_number ? `${appName()} (free)` : 'Connect your TextNow or Google Voice (free)'),
+      h('div', { class: 'eyebrow' }, myApp.gv_number ? 'Google Voice (free)' : 'Connect your Google Voice (free, US only)'),
       myApp.gv_number ? [
-        check(true, `Connected: ${appName()} ${usPhone(myApp.gv_number)}${myApp.gv_email ? ' on ' + myApp.gv_email : ''}`),
-        h('p', { class: 'muted small' }, tn
-          ? 'Call buttons open TextNow and copy the customer’s number: paste it in TextNow and press call. Customers see your TextNow number. To record, pick the TextNow tab when Chrome asks and turn on “Share tab audio”.'
-          : 'Call buttons open your Google Voice with the number filled in: press call there. Customers see your Google Voice number. To record, pick the Google Voice tab when Chrome asks and turn on “Share tab audio”.'),
+        check(true, `Connected: Google Voice ${usPhone(myApp.gv_number)}${myApp.gv_email ? ' on ' + myApp.gv_email : ''}`),
+        h('p', { class: 'muted small' }, 'Call buttons open your Google Voice with the number filled in: press call there. Customers see your Google Voice number. To record, pick the Google Voice tab when Chrome asks and turn on “Share tab audio”.'),
         h('div', { class: 'actions' },
-          h('a', { class: 'btn', href: tn ? APPS.textnow.home : 'https://voice.google.com/u/0/calls?' + gvAccount().slice(1), target: 'phoneapp' }, `Test: open my ${appName()}`),
+          h('a', { class: 'btn', href: 'https://voice.google.com/u/0/calls?' + gvAccount().slice(1), target: 'phoneapp' }, 'Test: open my Google Voice'),
           h('button', { class: 'btn ghost', onclick: disconnect }, 'Disconnect')),
-        h('details', {}, h('summary', { class: 'muted small' }, 'Change app, number or email'), form),
+        h('details', {}, h('summary', { class: 'muted small' }, 'Change number or email'), form),
       ] : [
         check(false, 'Not connected yet'),
         form,
         h('p', { class: 'muted small' }, 'Until you connect one, Call buttons open your own phone’s dialer (on a Windows PC, Phone Link can place the call on your phone).'),
       ]),
-    phoneReady ? h('p', { class: 'muted small' }, 'The business phone line is connected, so calls from Call Desk go through it. Your phone app is the backup.') : null);
+    phoneReady ? h('p', { class: 'muted small' }, 'The business phone line is connected, so calls from Call Desk go through it. Your Google Voice is the backup.') : null);
 }
 
 async function teamView({ panel }) {
   if (!isAdmin()) return empty('Only admins can manage the team.');
   const [profiles, mem] = await Promise.all([
-    q(sb.from('profiles').select('id, email, name, created_at, requested_panel, gv_number, phone_app').order('created_at', { ascending: false })),
+    q(sb.from('profiles').select('id, email, name, created_at, requested_panel, gv_number').order('created_at', { ascending: false })),
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
@@ -1221,7 +1193,7 @@ async function teamView({ panel }) {
       return h('div', { class: 'row' },
         h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }),
         h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell ? `cell ${m.cell}` : 'no cell',
-          p.gv_number ? `${appName(p.phone_app)} ${usPhone(p.gv_number)}` : 'No phone app connected'].filter(Boolean).join(' · '))),
+          p.gv_number ? `Google Voice ${usPhone(p.gv_number)}` : 'No Google Voice connected'].filter(Boolean).join(' · '))),
         h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
         h('button', { class: 'btn small ghost', onclick: setCell(m) }, 'Cell'),
         self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
