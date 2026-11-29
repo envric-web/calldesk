@@ -1236,14 +1236,15 @@ function phoneLine(s) {
     h('details', {}, h('summary', { class: 'muted small' }, 'Use Twilio instead'), tw));
 }
 
-// The section's press-1 script, said word for word (owner's choice): the first line (panels.ivr_from) then the last line (ivr_end). Nothing is added.
+// The section's press-1 script, said word for word (owner's choice): "What they hear" (panels.ivr_text) then "What they hear last" (ivr_end). Nothing is added.
+// Pressing 1 puts them on hold in a queue while the Available agents' phones ring until one takes it.
 function messageEditor(s, panel) {
   const save = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), from = f.get('from').trim(), end = f.get('end').trim();
+    const f = new FormData(e.target), text = f.get('text').trim(), end = f.get('end').trim();
     // pressing 1 is the only way through, so a last line that never says it strands the caller
     if (end && !/\b(1|one)\b/i.test(end) && !confirm('Your last line doesn\'t mention pressing 1, and pressing 1 is how they reach you. Save anyway?')) return;
-    const { data, error } = await sb.from('panels').update({ ivr_from: from || null, ivr_start: null, ivr_text: null, ivr_end: end || null }).eq('id', panel).select('id');
+    const { data, error } = await sb.from('panels').update({ ivr_from: null, ivr_start: null, ivr_text: text || null, ivr_end: end || null }).eq('id', panel).select('id');
     if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
     toast('Saved: press-1 calls and IVR First use it now');
     render();
@@ -1255,10 +1256,10 @@ function messageEditor(s, panel) {
   return h('form', { class: 'card press1-msg', onsubmit: save },
     h('div', { class: 'eyebrow' }, 'What they hear'),
     h('p', { class: 'quote' }, `“${s.message || '…'}”`),
-    label('Who the call is from', h('input', { name: 'from', maxlength: 120, placeholder: s.fromPlaceholder || '', value: s.from || '' })),
-    h('p', { class: 'muted small' }, 'Said first, word for word.'),
+    label('What they hear', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
+    h('p', { class: 'muted small' }, 'Your message, said first, word for word.'),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
-    h('p', { class: 'muted small' }, 'Said right after: the key to press. Pressing 1 connects them; pressing 9 always stops future calls.'),
+    h('p', { class: 'muted small' }, 'Said right after: the key to press. Pressing 1 puts them on hold in a queue until an Available agent picks up on their phone; pressing 9 always stops future calls.'),
     h('p', { class: 'muted small' }, 'Automated calls are expected to say who is calling, a number to call back, and how to stop the calls (like “press 9 to stop these calls”). Put those in your own words above.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
