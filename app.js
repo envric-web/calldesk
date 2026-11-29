@@ -51,7 +51,7 @@ const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left
 const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myApp = {};
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myApp = {}, swLine = false;
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -70,7 +70,7 @@ const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1)
 const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
-const needsApp = () => !phoneReady && !myApp.gv_number; // no business line connected and no phone app of their own yet
+const needsApp = () => !phoneReady && !swLine && !myApp.gv_number; // no business line connected and no phone app of their own yet
 // a computer without a phone app connected: calls happen on their own phone, nothing to record here
 const onOwnPhone = () => needsApp() && !!navigator.mediaDevices?.getDisplayMedia;
 const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
@@ -217,6 +217,7 @@ async function loadPanels() {
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
   myApp = (await sb.from('profiles').select('gv_number, gv_email, phone_app').eq('id', user.id).maybeSingle()).data || {};
+  swLine = !!(await sb.functions.invoke('press1', { body: { action: 'line' } })).data?.on; // SignalWire connected: Call buttons ring the agent's phone first
   agentStatus = panels[0].status;
   startPhone();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
@@ -346,6 +347,7 @@ function begin(kind, it) {
     rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null, lines: [], cards: [], aiNote: '',
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
   const c = call;
+  if (swLine && !phoneReady && kind === 'out' && c.phone) { go('call'); bridgeCall(c); return; } // SignalWire: ring their phone, then the customer
   if (phoneReady && (it?.pick || (kind === 'out' && c.phone))) { // real call inside the app
     go('call');
     connectPhone(c, it?.pick ? { pick: it.pick } : { To: e164(c.phone), mode: it?.mode || 'direct' });
@@ -657,6 +659,40 @@ async function holdPhone(c) {
   render();
 }
 
+// ---------- SignalWire Call button: the server rings the agent's own phone; they press 1 and it dials the customer from the business number ----------
+// The server logs the call (row status dialing → connecting → live → answered or not) and records it; this follows that row.
+async function bridgeCall(c) {
+  c.sw = 'starting';
+  noteRec(c, 'Calling your phone…');
+  const { data, error } = await sb.functions.invoke('press1', { body: { action: 'bridge', panel: c.panel, to: c.phone, lead: c.lead?.id || '', name: c.name } });
+  const r = error ? { error: (await error.context?.json?.().catch(() => null))?.error || error.message } : data;
+  if (call !== c) return;
+  if (r?.error || !r?.callId) { c.sw = null; noteRec(c, `${r?.error || 'The call didn’t start.'} You can still call from your own phone with Dial.`); return render(); }
+  Object.assign(c, { sw: 'dialing', callId: r.callId });
+  noteRec(c, `Your phone ${usPhone(r.yourPhone)} is ringing: answer and press 1, and it calls ${c.name || c.phone} from the business number. Calls are recorded.`);
+  render();
+  c.poll = setInterval(async () => {
+    if (call !== c || c.ended) return clearInterval(c.poll);
+    const { data: row } = await sb.from('calls').select('status, outcome, duration_s').eq('id', c.callId).maybeSingle();
+    if (!row || row.status === c.sw) return;
+    if (row.status === 'connecting') { c.sw = 'connecting'; return render(); }
+    if (row.status === 'live') {
+      Object.assign(c, { sw: 'live', live: true, pickedAt: Date.now() });
+      noteRec(c, '● Recording both sides. Say: “Just so you know, this call is recorded.”');
+      focusNext = '.end';
+      return render();
+    }
+    clearInterval(c.poll); // anything else: the call is over
+    if (row.status === 'answered') c.duration = row.duration_s || (c.pickedAt ? Math.round((Date.now() - c.pickedAt) / 1000) : 0);
+    if (row.status === 'answered' && !c.pickedAt) c.pickedAt = Date.now() - c.duration * 1000; // missed the "live" step
+    else if (row.status !== 'answered' && !c.outcome) c.outcome = 'Not answering';
+    Object.assign(c, { sw: 'done', live: false, ended: true });
+    noteRec(c, row.status === 'answered' ? 'Call ended. The recording shows up in Saved Call Recordings within a minute.' : (row.outcome || 'The call didn’t connect.'));
+    focusNext = '#coach input[name=outcome]';
+    render();
+  }, 2000);
+}
+
 function meter(inV, outV) {
   $('#meter-you')?.style.setProperty('--lvl', Math.min(1, inV * 2.5));
   $('#meter-them')?.style.setProperty('--lvl', Math.min(1, outV * 2.5));
@@ -746,6 +782,12 @@ function pickup() {
 function hangup() {
   const c = call;
   if (!c?.live) return;
+  if (c.sw) { // SignalWire call: the server logged and records it; they hang up on their phone
+    Object.assign(c, { live: false, ended: true, duration: Math.round((Date.now() - c.pickedAt) / 1000) });
+    clearInterval(c.poll);
+    focusNext = '#coach input[name=outcome]';
+    return render();
+  }
   c.live = false;
   c.ended = true;
   c.duration = Math.round((Date.now() - c.pickedAt) / 1000);
@@ -796,20 +838,22 @@ async function callView() {
           null),
         h('div', { class: 'callstate cs-' + state },
           state === 'live' ? [h('span', { class: 'bars', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), 'On call']
-            : state === 'ended' ? '✓ Call ended' : call.tw ? (call.twState === 'connecting' ? 'Connecting…' : 'Ringing…') : 'Not connected yet',
+            : state === 'ended' ? '✓ Call ended' : call.tw ? (call.twState === 'connecting' ? 'Connecting…' : 'Ringing…')
+            : call.sw ? (call.sw === 'connecting' ? 'Calling them…' : 'Ringing your phone…') : 'Not connected yet',
           h('b', state === 'live' ? { 'data-since': iso(call.pickedAt) } : {}, state === 'live' ? ago(call.pickedAt) : state === 'ended' ? clock(call.duration) : '0:00')),
         call.email || call.source ? h('div', { class: 'muted small' }, [call.email, call.source].filter(Boolean).join(' · ')) : null,
         call.tw ? phoneControls(call) : null,
-        call.tw ? null : h('div', { class: 'controls' },
+        call.sw && !call.ended ? h('p', { class: 'muted small' }, 'Answer on your phone and press 1. Hang up on your phone to end the call.') : null,
+        call.tw || call.sw ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
           onOwnPhone() ? null : h('button', { class: 'ctl', onclick: () => call.phone && openApp(call.phone) }, phoneIcon(), 'Google Voice'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
-        state === 'ready' && !call.tw ? [
+        state === 'ready' && !call.tw && !call.sw ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
           h('p', { class: 'muted small' }, onOwnPhone() ? 'Call them from your phone, tap this when they answer, and take notes here.'
             : `Tap when they answer. First call today? When Chrome asks, pick the Google Voice tab and tick “Share tab audio”.`),
         ] : null,
-        state === 'live' && !call.tw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
+        state === 'live' && !call.tw && !call.sw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
       h('div', { class: 'card notes' },
         label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
@@ -885,7 +929,7 @@ function wrapUp(answered) {
       try { c.recPath = await uploadRecording(c, c.recBlob); c.recBlob = null; }
       catch (err) { form.querySelector('.form-error')?.remove(); form.append(h('p', { class: 'form-error', role: 'alert' }, `Recording didn't upload (${err.message}). Check your connection and save again.`)); return; }
     }
-    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, ...(c.tw ? {} : { recording_url: c.recPath }),
+    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, ...(c.tw || c.sw ? {} : { recording_url: c.recPath }), // phone-line calls: the server saves the recording
       transcript: c.lines.map(l => `${l.who === 'rep' ? 'Rep' : 'Customer'}: ${l.text}`).join('\n') || null,
       answers: answered.map(x => ({ q: S.steps[x.id].k, a: x.a })),
       status: c.pickedAt ? 'answered' : c.outcome === 'Left voicemail' ? 'voicemail' : 'no answer' };
