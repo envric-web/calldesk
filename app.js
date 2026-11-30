@@ -762,20 +762,21 @@ function vgInvite(id) {
   vg.answer(id).then(() => { goLive(c); vgSound(c); }, e => { noteRec(c, `Couldn’t connect (${e?.message || e}).`); phoneEnded(c); });
 }
 
-// The caller's sound: make sure it plays (owner heard nothing on live tests although the recording had their voice), and show a level
-// meter so "is sound arriving?" can be seen. If the browser blocks it, a button turns it on.
+// The caller's sound plays through Web Audio, not the SDK's own <audio>: live test on the owner's PC showed the caller's sound arriving
+// (the meter moved) but nothing in the headphones from the SDK player. Web Audio reads the same stream (that's the meter), so it plays it
+// to the default output; the SDK player is muted so nothing doubles. If the browser holds the sound back, a button turns it on.
 function vgSound(c) {
   setTimeout(async () => {
-    const el = vg?.getAudioOutputElement?.();
-    if (!el || call !== c) return;
-    el.muted = false; el.volume = 1;
-    try { await el.play(); c.soundBlocked = false; } catch { c.soundBlocked = true; }
-    render();
-    const s = el.srcObject;
-    if (!s?.getAudioTracks?.().length) return;
-    const ctx = new AudioContext(), an = ctx.createAnalyser(), buf = new Float32Array(1024);
+    const el = vg?.getAudioOutputElement?.(), s = el?.srcObject;
+    if (call !== c || !s?.getAudioTracks?.().length) return;
+    el.muted = true;
+    const ctx = c.audioCtx = new AudioContext(), an = ctx.createAnalyser(), buf = new Float32Array(1024), src = ctx.createMediaStreamSource(s);
     an.fftSize = 1024;
-    ctx.createMediaStreamSource(s).connect(an);
+    src.connect(an);
+    src.connect(ctx.destination);
+    await ctx.resume().catch(() => {});
+    c.soundBlocked = ctx.state !== 'running';
+    render();
     c.meterTimer = setInterval(() => {
       if (call !== c || c.ended) { clearInterval(c.meterTimer); return ctx.close(); }
       an.getFloatTimeDomainData(buf);
@@ -808,7 +809,7 @@ async function vgConnect(c, to) {
 function vgControls(c) {
   const mute = async () => { c.muted = !c.muted; await (c.muted ? vg.mute(c.vgId) : vg.unmute(c.vgId)).catch(() => {}); render(); };
   return [
-    c.soundBlocked ? h('button', { class: 'btn primary', onclick: async () => { await vg.getAudioOutputElement?.()?.play?.().catch(() => {}); c.soundBlocked = false; render(); } }, '🔊 Turn on sound') : null,
+    c.soundBlocked ? h('button', { class: 'btn primary', onclick: async () => { await c.audioCtx?.resume().catch(() => {}); c.soundBlocked = c.audioCtx?.state !== 'running'; render(); } }, '🔊 Turn on sound') : null,
     c.live ? h('div', { class: 'meters', 'aria-hidden': 'true' }, h('div', {}, h('span', {}, 'Caller sound'), h('i', { id: 'meter-them' }))) : null,
     h('div', { class: 'controls' },
       h('button', { class: 'ctl' + (c.muted ? ' on' : ''), 'aria-pressed': String(!!c.muted), disabled: !c.live || c.ended, onclick: mute }, c.muted ? 'Unmute' : 'Mute'),
