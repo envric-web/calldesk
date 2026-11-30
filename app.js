@@ -84,7 +84,8 @@ function ago(t) {
   return `${Math.floor(s / 86400)}d`;
 }
 // Queue rows: a call back shows "due in 8m" / "overdue 21h 4m", a new lead "waiting 2d" (owner read a bare "21h 41m" as a call running for 21 hours).
-const dueText = (t, cb) => cb ? `${Date.now() < new Date(t) ? 'due' : 'overdue'} ${ago(t)}` : `waiting ${ago(t)}`;
+const dur = s => s < 3600 ? `${Math.max(1, Math.floor(s / 60))}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `${Math.floor(s / 86400)}d`;
+const dueText = (t, cb) => { const s = Math.round((Date.now() - new Date(t)) / 1000); return cb ? (s < 0 ? `due in ${dur(-s)}` : `overdue ${dur(s)}`) : `waiting ${dur(s)}`; };
 setInterval(() => {
   document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); });
   document.querySelectorAll('[data-due]').forEach(el => { el.textContent = dueText(el.dataset.due, el.dataset.cb === '1'); });
