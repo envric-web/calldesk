@@ -539,7 +539,7 @@ async function liveCallers() {
         h('div', { class: 'qmeta' }, h('span', { class: 'tag ' + (w.type === 'Pressed 1' ? 'cb' : 'lead') }, w.type),
           h('span', { class: 'wait', 'data-since': new Date(Date.now() - w.wait * 1000).toISOString() }, clock(w.wait)),
           w.name && w.from ? h('span', {}, w.from) : null)),
-      h('button', { class: 'qcall primary', disabled: off || !!call, 'aria-label': `Pick up ${w.name || w.from || 'caller'}`,
+      h('button', { class: 'qcall primary', disabled: off || (vgReady ? onCall() : !!call), 'aria-label': `Pick up ${w.name || w.from || 'caller'}`,
         onclick: () => begin('in', { name: w.name, phone: w.from, lead: w.lead ? { id: w.lead } : null, pick: w.sid }) }, off ? `(${agentStatus})` : phoneIcon())))
       : h('p', { class: 'muted small pad' }, off ? 'Set yourself to Available to take live callers.' : 'No callers waiting.'));
 }
@@ -693,9 +693,11 @@ async function startVonage() {
     setInterval(checkWaiting, 3000)];
 }
 
-// Callers holding for an agent in my businesses (database function waiting_calls, see take-call.sql).
+// Busy = on a live call or one being connected. An open call screen that isn't live (a wrap-up, a Call screen that never connected) doesn't
+// hide "Take call now" (live test: a leftover open screen hid it while the lead waited); taking the call replaces that screen.
+const onCall = () => !!call && (call.live || (!!call.vg && !call.ended));
 async function checkWaiting() {
-  if (!vgReady || !user || agentStatus !== 'available' || call) waitingNow = [];
+  if (!vgReady || !user || agentStatus !== 'available' || onCall()) waitingNow = [];
   else waitingNow = (await sb.rpc('waiting_calls')).data || [];
   drawTakeBar();
 }
@@ -717,7 +719,7 @@ function drawTakeBar() {
 }
 
 function takeCall(w) {
-  if (call || !vgReady) return;
+  if (onCall() || !vgReady) return;
   waitingNow = [];
   drawTakeBar();
   if (w.panel_id !== route().panel) location.hash = w.panel_id;
