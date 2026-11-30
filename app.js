@@ -51,7 +51,7 @@ const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left
 const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', 'Not answering': 'gray', 'Not interested': 'red', 'Dead lead': 'red', 'Deal agreed': 'green', 'Meeting booked': 'green' };
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
-let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myApp = {}, swLine = false;
+let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myApp = {}, swLine = false, vg = null, vgReady = false, vgLine = false;
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -64,7 +64,7 @@ const route = () => { const [panel, view = 'queue', id] = location.hash.slice(1)
 const go = (view, id) => { location.hash = [route().panel, view, id].filter(Boolean).join('/'); };
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
-const needsApp = () => !phoneReady && !myApp.gv_number; // no cell on My phone yet (the phone the SignalWire line rings)
+const needsApp = () => !phoneReady && !vgLine && !myApp.gv_number; // no cell on My phone yet (the phone the SignalWire line rings; Vonage needs none)
 const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
@@ -83,10 +83,15 @@ function ago(t) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
   return `${Math.floor(s / 86400)}d`;
 }
-setInterval(() => document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); }), 1000);
+// Queue rows: a call back shows "due in 8m" / "overdue 21h 4m", a new lead "waiting 2d" (owner read a bare "21h 41m" as a call running for 21 hours).
+const dueText = (t, cb) => cb ? `${Date.now() < new Date(t) ? 'due' : 'overdue'} ${ago(t)}` : `waiting ${ago(t)}`;
+setInterval(() => {
+  document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); });
+  document.querySelectorAll('[data-due]').forEach(el => { el.textContent = dueText(el.dataset.due, el.dataset.cb === '1'); });
+}, 1000);
 // shortcut: the queue polls every 20 s; switch to Supabase Realtime if leads need to appear instantly
 setInterval(() => { if (user && panels.length && route().view === 'queue' && !document.hidden && !call) render(); }, 20000);
-setInterval(() => { if (phoneReady && user && route().view === 'queue' && !document.hidden && !call) render(); }, 6000); // live callers
+setInterval(() => { if ((phoneReady || vgReady) && user && route().view === 'queue' && !document.hidden && !call) render(); }, 6000); // live callers
 
 async function q(promise) {
   const { data, error } = await promise;
@@ -208,9 +213,12 @@ async function loadPanels() {
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
   myApp = (await sb.from('profiles').select('gv_number').eq('id', user.id).maybeSingle()).data || {};
-  swLine = !!(await sb.functions.invoke('press1', { body: { action: 'line' } })).data?.on; // SignalWire connected: Call buttons ring the agent's phone first
+  const line = (await sb.functions.invoke('press1', { body: { action: 'line' } })).data || {};
+  swLine = !!line.on; // SignalWire connected: Call buttons ring the agent's phone first
+  vgLine = !!line.vonage; // Vonage: calls are made and taken right here in the app
   agentStatus = panels[0].status;
   startPhone();
+  if (vgLine) startVonage();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
   const target = !membership() ? panels[0].panel_id : ['team', 'press1'].includes(route().view) && !isAdmin() ? route().panel : null;
   if (target) location.hash = target; // hashchange renders
@@ -249,7 +257,7 @@ async function render() {
   $('#panels').replaceChildren(...panels.map(p => h('a', { href: '#' + p.panel_id, class: p.panel_id === r.panel ? 'panel on' : 'panel', 'data-panel': p.panel_id },
     h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
   $('#nav').replaceChildren(
-    ...Object.entries(VIEWS).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text,
+    ...Object.entries(VIEWS).filter(([v]) => !(v === 'phone' && vgLine)).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text,
       v === 'phone' && needsApp() ? h('span', { class: 'pill' }, 'Add cell') : null)),
     isAdmin() ? h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls') : '',
     isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
@@ -302,7 +310,7 @@ function queueRow(it, i) {
       h('div', { class: 'qname' }, it.name || it.phone || 'Unknown', i === 0 ? h('span', { class: 'nextup' }, 'Next up') : null),
       h('div', { class: 'qmeta' },
         h('span', { class: 'tag ' + (it.type === 'Call Back' ? 'cb' : 'lead') }, it.type),
-        h('span', { class: 'wait', 'data-since': it.since }, ago(it.since)),
+        h('span', { class: 'wait', 'data-due': it.since, 'data-cb': it.type === 'Call Back' ? '1' : '0' }, dueText(it.since, it.type === 'Call Back')),
         it.name && it.phone ? h('span', {}, it.phone) : null,
         it.note ? h('span', {}, it.note) : null)),
     h('button', { class: 'qcall' + (i === 0 ? ' primary' : ''), disabled: off || !!call, 'aria-label': `Call ${it.name || it.phone || 'this lead'}`, onclick: () => callLead(it) },
@@ -323,7 +331,7 @@ async function queueView({ panel }) {
       callLead({ phone: v });
     } }, h('label', { class: 'field grow' }, h('span', {}, 'Phone number'), h('input', { name: 'num', type: 'tel', placeholder: '(555) 123-4567', autocomplete: 'off' })),
       h('button', { class: 'btn primary', disabled: !!call }, phoneIcon(), 'Place call')),
-    phoneReady ? await liveCallers() : null,
+    phoneReady || vgReady ? await liveCallers() : null,
     items.length ? h('div', { class: 'list' }, items.map(queueRow)) : empty("You're all caught up. New leads and due call backs will appear here."),
     h('p', { class: 'muted small hint' }, 'Take the top call: next up is always the top row.'));
 }
@@ -338,6 +346,7 @@ function begin(kind, it) {
     rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null, lines: [], cards: [], aiNote: '',
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
   const c = call;
+  if (vgReady && (it?.pick || (kind === 'out' && c.phone))) { go('call'); vgConnect(c, it?.pick ? { take: it.pick } : { to: e164(c.phone) }); return; } // Vonage: right here in the app
   if (swLine && !phoneReady && kind === 'out' && c.phone) { go('call'); bridgeCall(c); return; } // SignalWire: ring their phone, then the customer
   if (phoneReady && (it?.pick || (kind === 'out' && c.phone))) { // real call inside the app
     go('call');
@@ -514,7 +523,8 @@ function callLead(it) {
 }
 
 async function liveCallers() {
-  const r = await voice('queue');
+  const r = vgReady ? { waiting: ((await sb.rpc('waiting_calls')).data || []).filter(w => w.panel_id === route().panel).map(w => ({ sid: w.sid, name: w.name, from: w.phone,
+    lead: w.lead_id, type: w.kind === 'ivr' ? 'Pressed 1' : 'Calling in', wait: Math.round((Date.now() - new Date(w.created_at)) / 1000) })) } : await voice('queue');
   const waiting = r?.waiting || [];
   const off = agentStatus !== 'available';
   return h('div', { class: 'card live-q' },
@@ -573,7 +583,7 @@ function goLive(c) {
   noteRec(c, '● Recording both sides. Say: “Just so you know, this call is recorded.”');
   focusNext = '.end';
   render();
-  startAI(c, [c.tw?.getRemoteStream?.(), c.tw?.getLocalStream?.()]);
+  startAI(c, c.vg ? vgStreams() : [c.tw?.getRemoteStream?.(), c.tw?.getLocalStream?.()]);
 }
 
 function phoneEnded(c) {
@@ -581,6 +591,7 @@ function phoneEnded(c) {
   c.phoneDone = true;
   clearInterval(c.poll);
   if (call !== c) return;
+  if (c.vgTake && !c.live) { call = null; toast('That caller was already taken or hung up.'); return go('queue'); } // nothing to wrap up
   stopAI();
   if (c.live) { c.live = false; c.duration = Math.round((Date.now() - c.pickedAt) / 1000); }
   else if (!c.outcome) c.outcome = 'Not answering';
@@ -598,6 +609,7 @@ function phoneEnded(c) {
 }
 
 async function endPhone(c) {
+  if (c.vg) return vg?.hangup(c.vgId).catch(() => phoneEnded(c));
   if (c.room && !c.joined) await voice('end', { room: c.room, panel: c.panel });
   c.tw?.disconnect();
 }
@@ -643,6 +655,118 @@ async function bridgeCall(c) {
     focusNext = '#coach input[name=outcome]';
     render();
   }, 2000);
+}
+
+// ---------- Vonage in-app phone (Client SDK): take waiting callers and make Call-button calls right here; the server logs and records them ----------
+// Owner, 2026-11-29: no cell phone, no "press 1 to take it": a lead who presses 1 (or says yes) shows "Take call now" on every Available agent's screen.
+
+const VG_SDK = 'https://cdn.jsdelivr.net/npm/@vonage/client-sdk@2.11.3/dist/vonageClientSDK.min.js'; // sets window.vonageClientSDK
+let rtcPc = null, waitingNow = [], ringer = null, ringCtx = null;
+// The SDK doesn't hand out its audio, so keep its WebRTC connection: the AI assistant listens to both sides from it.
+if (window.RTCPeerConnection) window.RTCPeerConnection = class extends window.RTCPeerConnection { constructor(...a) { super(...a); rtcPc = this; } };
+const vgStreams = () => rtcPc ? [new MediaStream(rtcPc.getReceivers().map(r => r.track).filter(Boolean)), new MediaStream(rtcPc.getSenders().map(x => x.track).filter(Boolean))] : [];
+const rtcToken = async () => (await sb.functions.invoke('press1', { body: { action: 'rtc' } })).data?.token;
+
+async function startVonage() {
+  if (vg) return;
+  try {
+    if (!window.vonageClientSDK) await new Promise((ok, no) => document.head.append(h('script', { src: VG_SDK, onload: ok, onerror: no })));
+    const token = await rtcToken();
+    if (!token) throw new Error('no phone token');
+    vg = new vonageClientSDK.VonageClient({ region: 'US' }); // Virginia, where the server makes the users
+    await vg.createSession(token);
+    vg.on('callHangup', id => { if (call?.vgId === id) phoneEnded(call); });
+    vg.on('sessionError', () => { vgReady = false; vg = null; setTimeout(startVonage, 5000); });
+    vgReady = true;
+    render();
+  } catch (e) {
+    console.warn('phone:', e?.message || e);
+    vg = null;
+    return setTimeout(startVonage, 30000);
+  }
+  if (!startVonage.timers) startVonage.timers = [
+    setInterval(async () => { const t = await rtcToken(); if (t) vg?.refreshSession(t).catch(() => {}); }, 6 * 3600e3), // the token lasts 8 hours
+    setInterval(checkWaiting, 3000)];
+}
+
+// Callers holding for an agent in my businesses (database function waiting_calls, see take-call.sql).
+async function checkWaiting() {
+  if (!vgReady || !user || agentStatus !== 'available' || call) waitingNow = [];
+  else waitingNow = (await sb.rpc('waiting_calls')).data || [];
+  drawTakeBar();
+}
+
+function drawTakeBar() {
+  const w = waitingNow[0];
+  ringing(!!w);
+  let bar = $('#takebar');
+  if (!w) return bar?.remove();
+  const key = w.sid + waitingNow.length;
+  if (bar?.dataset.key === key) return; // unchanged: keep the button (and keyboard focus) as it is
+  if (!bar) { bar = h('div', { id: 'takebar', role: 'alert' }); document.body.append(bar); }
+  bar.dataset.key = key;
+  const where = panels.length > 1 ? panels.find(p => p.panel_id === w.panel_id)?.panels.name : '';
+  bar.replaceChildren(h('span', { class: 'live' }),
+    h('div', { class: 'grow' }, h('strong', {}, `${w.name || usPhone(w.phone) || 'A caller'} ${w.kind === 'ivr' ? 'pressed 1' : 'is calling'}`),
+      h('div', { class: 'small' }, [where, 'waiting ', h('b', { 'data-since': w.created_at }, ago(w.created_at)), waitingNow.length > 1 ? ` · ${waitingNow.length - 1} more` : ''].filter(Boolean))),
+    h('button', { class: 'btn primary', onclick: () => takeCall(w) }, phoneIcon(), 'Take call now'));
+}
+
+function takeCall(w) {
+  if (call || !vgReady) return;
+  waitingNow = [];
+  drawTakeBar();
+  if (w.panel_id !== route().panel) location.hash = w.panel_id;
+  begin('in', { name: w.name, phone: w.phone, lead: w.lead_id ? { id: w.lead_id } : null, pick: w.sid });
+}
+
+// a soft two-tone ring every 2.5 s while someone is waiting
+function ringing(on) {
+  if (!on) { clearInterval(ringer); ringer = null; return; }
+  if (ringer) return;
+  const beep = () => {
+    ringCtx ||= new AudioContext();
+    for (const [f, t] of [[880, 0], [660, 0.25]]) {
+      const o = ringCtx.createOscillator(), g = ringCtx.createGain();
+      o.frequency.value = f; g.gain.value = 0.12;
+      o.connect(g).connect(ringCtx.destination);
+      o.start(ringCtx.currentTime + t); o.stop(ringCtx.currentTime + t + 0.22);
+    }
+  };
+  beep();
+  ringer = setInterval(beep, 2500);
+}
+
+// ctx: { take: the waiting caller's call } or { to: a number } (Call button). The server answers with the call flow and logs the call row
+// (twilio_sid = the caller's call, or this in-app call), which this follows until it's live.
+async function vgConnect(c, ctx) {
+  Object.assign(c, { vg: 'connecting', vgTake: !!ctx.take });
+  noteRec(c, ctx.take ? 'Connecting you to the caller…' : `Calling ${c.name || c.phone} from the business number…`);
+  render();
+  try { c.vgId = await vg.serverCall({ panel: c.panel, lead: c.lead?.id || '', name: c.name || '', ...ctx }); }
+  catch (e) { c.vg = null; noteRec(c, `The call didn’t start (${e?.message || e}). Refresh the page and try again.`); return render(); }
+  c.room = ctx.take || c.vgId;
+  clearInterval(c.poll);
+  c.poll = setInterval(async () => {
+    if (call !== c || c.ended) return clearInterval(c.poll);
+    let { data: row } = await sb.from('calls').select('status, user_id').eq('twilio_sid', c.room).maybeSingle();
+    if (!row && !ctx.take) { // in case the SDK's call id isn't the id the server logged: my newest Call-button call
+      const { data } = await sb.from('calls').select('status, user_id, twilio_sid').eq('user_id', user.id).eq('kind', 'out').in('status', ['connecting', 'live'])
+        .gte('created_at', new Date(Date.now() - 60e3).toISOString()).order('created_at', { ascending: false }).limit(1);
+      if ((row = data?.[0])) c.room = row.twilio_sid;
+    }
+    if (row && (ctx.take ? row.status === 'answered' && row.user_id === user.id : row.status === 'live')) { clearInterval(c.poll); goLive(c); }
+  }, 1500);
+}
+
+function vgControls(c) {
+  const mute = async () => { c.muted = !c.muted; await (c.muted ? vg.mute(c.vgId) : vg.unmute(c.vgId)).catch(() => {}); render(); };
+  return [
+    h('div', { class: 'controls' },
+      h('button', { class: 'ctl' + (c.muted ? ' on' : ''), 'aria-pressed': String(!!c.muted), disabled: !c.live || c.ended, onclick: mute }, c.muted ? 'Unmute' : 'Mute'),
+      h('button', { class: 'ctl' + (c.live ? ' rec' : ''), disabled: true }, c.live ? '● Recording' : 'Records automatically')),
+    c.ended ? null : h('button', { class: 'end', onclick: () => endPhone(c) }, phoneIcon(), c.live ? 'End call' : 'Cancel call'),
+  ];
 }
 
 function meter(inV, outV) {
@@ -732,6 +856,7 @@ function pickup() {
 function hangup() {
   const c = call;
   if (!c?.live) return;
+  if (c.vg) return endPhone(c); // Vonage in-app call: the server logs and records it
   if (c.sw) { // SignalWire call: the server logged and records it; they hang up on their phone
     Object.assign(c, { live: false, ended: true, duration: Math.round((Date.now() - c.pickedAt) / 1000) });
     clearInterval(c.poll);
@@ -788,20 +913,20 @@ async function callView() {
           null),
         h('div', { class: 'callstate cs-' + state },
           state === 'live' ? [h('span', { class: 'bars', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), 'On call']
-            : state === 'ended' ? '✓ Call ended' : call.tw ? (call.twState === 'connecting' ? 'Connecting…' : 'Ringing…')
+            : state === 'ended' ? '✓ Call ended' : call.tw ? (call.twState === 'connecting' ? 'Connecting…' : 'Ringing…') : call.vg ? (call.vgTake ? 'Connecting you…' : 'Calling them…')
             : call.sw ? (call.sw === 'connecting' ? 'Calling them…' : 'Ringing your phone…') : 'Not connected yet',
           h('b', state === 'live' ? { 'data-since': iso(call.pickedAt) } : {}, state === 'live' ? ago(call.pickedAt) : state === 'ended' ? clock(call.duration) : '0:00')),
         call.email || call.source ? h('div', { class: 'muted small' }, [call.email, call.source].filter(Boolean).join(' · ')) : null,
-        call.tw ? phoneControls(call) : null,
+        call.tw ? phoneControls(call) : call.vg ? vgControls(call) : null,
         call.sw && !call.ended ? h('p', { class: 'muted small' }, 'Answer on your phone and press 1. Hang up on your phone to end the call.') : null,
-        call.tw || call.sw ? null : h('div', { class: 'controls' },
+        call.tw || call.sw || call.vg ? null : h('div', { class: 'controls' },
           h('button', { class: 'ctl', onclick: () => dial(call.phone) }, phoneIcon(), 'Dial'),
           call.callId || call.upload ? null : h('button', { class: 'ctl', onclick: discard }, 'Discard')),
-        state === 'ready' && !call.tw && !call.sw ? [
+        state === 'ready' && !call.tw && !call.sw && !call.vg ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
           h('p', { class: 'muted small' }, 'Call them from your phone, tap this when they answer, and take notes here.'),
         ] : null,
-        state === 'live' && !call.tw && !call.sw ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
+        state === 'live' && !call.tw && !call.sw && !call.vg ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
       h('div', { class: 'card notes' },
         label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
@@ -877,7 +1002,7 @@ function wrapUp(answered) {
       try { c.recPath = await uploadRecording(c, c.recBlob); c.recBlob = null; }
       catch (err) { form.querySelector('.form-error')?.remove(); form.append(h('p', { class: 'form-error', role: 'alert' }, `Recording didn't upload (${err.message}). Check your connection and save again.`)); return; }
     }
-    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, ...(c.tw || c.sw ? {} : { recording_url: c.recPath }), // phone-line calls: the server saves the recording
+    const fields = { outcome: c.outcome, callback_at: at, notes: c.notes, name: c.name || null, phone: c.phone || null, ...(c.tw || c.sw || c.vg ? {} : { recording_url: c.recPath }), // phone-line calls: the server saves the recording
       transcript: c.lines.map(l => `${l.who === 'rep' ? 'Rep' : 'Customer'}: ${l.text}`).join('\n') || null,
       answers: answered.map(x => ({ q: S.steps[x.id].k, a: x.a })),
       status: c.pickedAt ? 'answered' : c.outcome === 'Left voicemail' ? 'voicemail' : 'no answer' };
@@ -1232,6 +1357,7 @@ function phoneLine(s) {
   return h('div', { class: 'card' }, h('div', { class: 'eyebrow' }, `Phone line (${name})`),
     s.configured ? h('p', {}, `Connected: ${s.number}`) : null,
     s.ringsPhones ? h('p', { class: 'muted small' }, 'When a lead presses 1, or someone calls this number, the phones of everyone set to Available ring (the cell they saved on My phone). The first to press 1 gets the caller, and the call is recorded to Saved Call Recordings.') : null,
+    s.provider === 'vonage' ? h('p', { class: 'muted small' }, 'When a lead presses 1 or says yes, or someone calls this number, everyone set to Available sees “Take call now” in Call Desk. The first to click it talks to them right here in the app, and the call is recorded to Saved Call Recordings automatically.') : null,
     s.provider === 'vonage' && s.configured ? more('Switch Vonage account', vo) : vo,
     more(s.provider === 'signalwire' ? 'Switch SignalWire account' : 'Use SignalWire instead', sw),
     more('Use Twilio instead', tw));
@@ -1258,7 +1384,9 @@ function messageEditor(s, panel) {
     label('What they hear', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
     h('p', { class: 'muted small' }, 'Your message, said first, word for word.'),
     label('What they hear last', h('input', { name: 'end', maxlength: 200, placeholder: s.defaultEnd || 'Press 1 to talk with someone now.', value: s.endText || '' })),
-    h('p', { class: 'muted small' }, 'Said right after: the key to press. Pressing 1 puts them on hold in a queue until an Available agent picks up on their phone; pressing 9 always stops future calls.'),
+    h('p', { class: 'muted small' }, s.provider === 'vonage'
+      ? 'Said right after: the key to press. They can also just answer out loud. Pressing 1 (or saying yes, or asking for a call back) puts them on hold until an Available agent clicks Take call now; saying they’re not interested makes them a Dead Lead; pressing 9 or saying stop always stops future calls.'
+      : 'Said right after: the key to press. Pressing 1 puts them on hold in a queue until an Available agent picks up on their phone; pressing 9 always stops future calls.'),
     h('p', { class: 'muted small' }, 'Automated calls are expected to say who is calling, a number to call back, and how to stop the calls (like “press 9 to stop these calls”). Put those in your own words above.'),
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
