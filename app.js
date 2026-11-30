@@ -209,7 +209,7 @@ async function start(u) {
 
 async function loadPanels() {
   try {
-    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name)').eq('user_id', user.id));
+    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name, say)').eq('user_id', user.id));
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
@@ -985,20 +985,50 @@ async function callView() {
       items.length ? items.map(queueRow) : h('p', { class: 'muted small pad' }, 'Queue is clear.')));
 }
 
+// "Say this": the line for this step of the call. The owner can reword any of them (✎ Edit); saved per business in panels.say
+// ({ step id: text }, 'wrap' = the wrap-up line) and used by everyone in that business. {me} becomes the agent's first name.
+function sayCard(key, fallback, me, note) {
+  const p = panels.find(x => x.panel_id === call.panel);
+  let text = p?.panels?.say?.[key] || fallback;
+  const card = h('div', { class: 'say-card' });
+  const view = () => card.replaceChildren(
+    h('div', { class: 'say-head' }, h('span', { class: 'eyebrow' }, 'Say this'),
+      isOwner() ? h('button', { class: 'link say-edit', 'aria-label': 'Edit what you say here', onclick: edit }, '✎ Edit') : null),
+    h('p', { class: 'quote', tabindex: '-1' }, `“${text.replaceAll('{me}', me)}”`),
+    note ? h('div', { class: 'muted small' }, note) : null);
+  const edit = () => {
+    const box = h('textarea', { rows: 3, maxlength: 600, 'aria-label': 'What you say' }, text);
+    const save = async () => {
+      const next = box.value.trim(), say = { ...(p.panels.say || {}) };
+      if (next && next !== fallback) say[key] = next; else delete say[key]; // blank = back to the original line
+      const { data, error } = await sb.from('panels').update({ say }).eq('id', call.panel).select('id');
+      if (error || !data?.length) return alert(`Couldn't save: ${error?.message || 'only the owner can change these lines'}`);
+      p.panels.say = say;
+      text = next || fallback;
+      toast('Saved');
+      view();
+    };
+    card.replaceChildren(h('div', { class: 'eyebrow' }, 'Say this'), box,
+      h('p', { class: 'muted small' }, '{me} becomes your first name. Leave it empty to go back to the original line.'),
+      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: save }, 'Save'), h('button', { class: 'btn ghost', onclick: view }, 'Cancel')));
+    box.focus();
+  };
+  view();
+  return card;
+}
+
 function coachCard() {
   const S = scriptFor(call.panel), top = call.hist.at(-1), step = S.steps[top.id], n = call.hist.length;
   const redraw = () => { const el = coachCard(); $('#coach').replaceWith(el); if (!el.querySelector('input')) el.querySelector('.quote')?.focus({ preventScroll: true }); };
   const answered = (call.reachedEnd ? call.hist : call.hist.slice(0, -1)).filter(x => S.steps[x.id].k && x.a);
+  const me = (panels.find(p => p.panel_id === call.panel)?.name || user.email.split('@')[0]).split(' ')[0];
 
   if (call.ended) return h('div', { class: 'card coach enter', id: 'coach' },
     h('div', { class: 'coach-head' }, h('strong', {}, 'Wrap up')),
-    h('div', { class: 'say-card' }, h('div', { class: 'eyebrow' }, 'Say this'),
-      h('p', { class: 'quote' }, '“Thanks for your time. I’ll be in touch.”'),
-      h('div', { class: 'muted small' }, 'Pick an outcome. It moves the lead to the right tab.')),
+    sayCard('wrap', 'Thanks for your time. I’ll be in touch.', me, 'Pick an outcome. It moves the lead to the right tab.'),
     wrapUp(answered),
     call.pickedAt ? null : h('button', { class: 'link', onclick: () => { call.ended = call.reachedEnd = false; render(); } }, '← Back'));
 
-  const me = (panels.find(p => p.panel_id === call.panel)?.name || user.email.split('@')[0]).split(' ')[0];
   const answer = (a, next, outcome) => {
     top.a = a;
     if (outcome) call.outcome = outcome;
@@ -1018,8 +1048,7 @@ function coachCard() {
   return h('div', { class: 'card coach enter', id: 'coach' },
     h('div', { class: 'coach-head' }, h('span', { class: 'live' }), h('strong', {}, 'Call script'),
       h('span', { class: 'muted small' }, call.kind === 'in' ? 'Incoming' : 'Outgoing')),
-    h('div', { class: 'say-card' }, h('div', { class: 'eyebrow' }, 'Say this'),
-      h('p', { class: 'quote', tabindex: '-1' }, `“${step.say.replaceAll('{me}', me)}”`)),
+    sayCard(top.id, step.say, me),
     h('div', { class: 'step' },
       h('div', { class: 'step-head' }, h('span', { class: 'eyebrow' }, `STEP ${n}`), h('strong', {}, step.k || 'Explain'),
         h('span', { class: 'segs', 'aria-hidden': 'true' }, Array.from({ length: Math.max(n, 7) }, (_, i) => h('i', { class: i < n ? 'on' : '' })))),
