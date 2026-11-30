@@ -1342,7 +1342,7 @@ async function teamView({ panel }) {
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
-  const SECTION = { betteridge: 'Watch leads', highline: 'Website leads', support: 'Customer support' };
+  const SECTION = { betteridge: 'Watch leads', highline: 'Website Leads', support: 'Customer support' };
   // people who chose this section at sign-up, plus older accounts that chose nothing
   const waiting = profiles.filter(p => !inPanel.has(p.id) && (p.requested_panel === panel || !p.requested_panel));
   const panelName = membership().panels.name;

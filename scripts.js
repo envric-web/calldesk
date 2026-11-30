@@ -46,31 +46,6 @@ export const SCRIPTS = {
     ],
   },
 
-  // Highline Digital (website-building leads). Draft: no prices or promises until the owner of Highline confirms them.
-  highline: {
-    incoming: 'start',
-    outgoing: 'callback',
-    outcomes: ['Call back later', 'Not answering', 'Left voicemail', 'Not interested', 'Dead lead', 'Meeting booked', 'Sending a quote'],
-    steps: {
-      start: { k: 'Wants', say: 'Thanks for calling Highline Digital, this is {me}. Are you looking for a new website, or help with the one you have?',
-        opts: [['New website', 'biz'], ['Fix or redesign', 'biz'], ['Something else', 'other']] },
-      callback: { k: 'Reached', say: "Hi, this is {me} from Highline Digital, calling about the website request you sent us. Is now a good time?",
-        opts: [['Yes', 'biz'], ['Call later', 'end', 'Call back later'], ['Not interested', 'end', 'Not interested'], ['Left a voicemail', 'end', 'Left voicemail'], ['No answer', 'end', 'Not answering']] },
-      biz: { k: 'Business', say: 'What does your business do, and where are you based?', input: 'e.g. Roofing, Cleveland', next: 'site' },
-      site: { k: 'Has a site', say: 'Do you have a website now?',
-        opts: [['Yes (add the address in notes)', 'goal'], ['No', 'goal'], ['Only social media', 'goal']] },
-      goal: { k: 'Main goal', say: "What's the main thing you want the website to do for you?",
-        opts: [['Get more calls', 'when'], ['Take bookings', 'when'], ['Sell online', 'when'], ['Look professional', 'when']] },
-      when: { k: 'Timeline', say: 'When would you like it live?',
-        opts: [['As soon as possible', 'budget'], ['This month', 'budget'], ['1–3 months', 'budget'], ['Just looking', 'budget']] },
-      budget: { k: 'Budget', say: 'Do you have a budget in mind?', input: 'e.g. $2,000 (optional)', next: 'next' },
-      next: { k: 'Next step', say: "The next step is a short call where we show you examples and a price. What day and time work for you?",
-        opts: [['Booked a time', 'end', 'Meeting booked'], ['They\'ll get back to us', 'end']] },
-      other: { k: 'About', say: 'Sure, how can I help?', input: 'What they need', next: 'end' },
-    },
-    faq: [],
-  },
-
   // General script for any business without its own yet (e.g. a newly added panel).
   default: {
     incoming: 'start',
