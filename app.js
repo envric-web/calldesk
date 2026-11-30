@@ -755,7 +755,7 @@ async function vgTake(c, sid) {
 
 function vgInvite(id) {
   const c = call;
-  if (!c?.vgWait) return vg.reject(id).catch(() => {}); // only the caller I clicked Take call now for
+  if (!c?.vgWait) return; // not taking a call in this tab: leave it ringing for the tab that is (rejecting here would cancel it everywhere)
   Object.assign(c, { vgWait: false, vgId: id });
   vg.answer(id).then(() => goLive(c), e => { noteRec(c, `Couldn’t connect (${e?.message || e}).`); phoneEnded(c); });
 }
