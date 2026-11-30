@@ -347,7 +347,8 @@ function begin(kind, it) {
     rec: null, recPath: null, recBlob: null, recNote: '', callId: null, upload: null, lines: [], cards: [], aiNote: '',
     hist: [{ id: kind === 'in' ? S.incoming : S.outgoing }] };
   const c = call;
-  if (vgReady && (it?.pick || (kind === 'out' && c.phone))) { go('call'); vgConnect(c, it?.pick ? { take: it.pick } : { to: e164(c.phone) }); return; } // Vonage: right here in the app
+  if (vgReady && it?.pick) { go('call'); vgTake(c, it.pick); return; } // Vonage: right here in the app
+  if (vgReady && kind === 'out' && c.phone) { go('call'); vgConnect(c, e164(c.phone)); return; }
   if (swLine && !phoneReady && kind === 'out' && c.phone) { go('call'); bridgeCall(c); return; } // SignalWire: ring their phone, then the customer
   if (phoneReady && (it?.pick || (kind === 'out' && c.phone))) { // real call inside the app
     go('call');
@@ -677,6 +678,8 @@ async function startVonage() {
     vg = new vonageClientSDK.VonageClient({ region: 'US' }); // Virginia, where the server makes the users
     await vg.createSession(token);
     vg.on('callHangup', id => { if (call?.vgId === id) phoneEnded(call); });
+    vg.on('callInvite', id => vgInvite(id));
+    vg.on('legStatusUpdate', (id, leg, st) => { if (call?.vgId === id && leg !== id && st === 'ANSWERED') goLive(call); }); // Call button: they picked up
     vg.on('sessionError', () => { vgReady = false; vg = null; setTimeout(startVonage, 5000); });
     vgReady = true;
     render();
@@ -738,26 +741,41 @@ function ringing(on) {
   ringer = setInterval(beep, 2500);
 }
 
-// ctx: { take: the waiting caller's call } or { to: a number } (Call button). The server answers with the call flow and logs the call row
-// (twilio_sid = the caller's call, or this in-app call), which this follows until it's live.
-async function vgConnect(c, ctx) {
-  Object.assign(c, { vg: 'connecting', vgTake: !!ctx.take });
-  noteRec(c, ctx.take ? 'Connecting you to the caller…' : `Calling ${c.name || c.phone} from the business number…`);
+// Take call now: claim the caller (press1 action take); a few seconds later the server rings this in-app phone with their call and it
+// answers by itself (vgInvite). c.room = the caller's call, the call row the server logs and records.
+async function vgTake(c, sid) {
+  Object.assign(c, { vg: 'connecting', vgTake: true, vgWait: true, room: sid });
+  noteRec(c, 'Connecting you to the caller…');
   render();
-  try { c.vgId = await vg.serverCall({ panel: c.panel, lead: c.lead?.id || '', name: c.name || '', ...ctx }); }
+  const { data, error } = await sb.functions.invoke('press1', { body: { action: 'take', panel: c.panel, call: sid } });
+  const err = error ? (await error.context?.json?.().catch(() => null))?.error || error.message : data?.error;
+  if (err && call === c) { call = null; toast(err); return go('queue'); }
+  setTimeout(() => { if (call === c && c.vgWait) { call = null; toast('The caller didn’t come through. They’re back in the queue.'); go('queue'); } }, 30000);
+}
+
+function vgInvite(id) {
+  const c = call;
+  if (!c?.vgWait) return vg.reject(id).catch(() => {}); // only the caller I clicked Take call now for
+  Object.assign(c, { vgWait: false, vgId: id });
+  vg.answer(id).then(() => goLive(c), e => { noteRec(c, `Couldn’t connect (${e?.message || e}).`); phoneEnded(c); });
+}
+
+// Call button: the server answers this in-app call by dialing the customer from the business number (recorded) and logs the call row.
+async function vgConnect(c, to) {
+  c.vg = 'connecting';
+  noteRec(c, `Calling ${c.name || c.phone} from the business number…`);
+  render();
+  try { c.vgId = await vg.serverCall({ panel: c.panel, lead: c.lead?.id || '', name: c.name || '', to }); }
   catch (e) { c.vg = null; noteRec(c, `The call didn’t start (${e?.message || e}). Refresh the page and try again.`); return render(); }
-  c.room = ctx.take || c.vgId;
-  setTimeout(() => vg.getAudioOutputElement?.()?.play?.().catch(() => {}), 2000); // in case the browser held back the caller's audio (autoplay rules)
+  c.room = c.vgId;
   clearInterval(c.poll);
-  c.poll = setInterval(async () => {
-    if (call !== c || c.ended) return clearInterval(c.poll);
-    let { data: row } = await sb.from('calls').select('status, user_id').eq('twilio_sid', c.room).maybeSingle();
-    if (!row && !ctx.take) { // in case the SDK's call id isn't the id the server logged: my newest Call-button call
-      const { data } = await sb.from('calls').select('status, user_id, twilio_sid').eq('user_id', user.id).eq('kind', 'out').in('status', ['connecting', 'live'])
-        .gte('created_at', new Date(Date.now() - 60e3).toISOString()).order('created_at', { ascending: false }).limit(1);
-      if ((row = data?.[0])) c.room = row.twilio_sid;
-    }
-    if (row && (ctx.take ? row.status === 'answered' && row.user_id === user.id : row.status === 'live')) { clearInterval(c.poll); goLive(c); }
+  c.poll = setInterval(async () => { // backup for legStatusUpdate: the server marks the row live when they answer
+    if (call !== c || c.ended || c.live) return clearInterval(c.poll);
+    const { data } = await sb.from('calls').select('status, twilio_sid').eq('user_id', user.id).eq('kind', 'out').in('status', ['connecting', 'live'])
+      .gte('created_at', new Date(Date.now() - 120e3).toISOString()).order('created_at', { ascending: false }).limit(1);
+    const row = data?.[0];
+    if (row) c.room = row.twilio_sid; // the call row the server logged (its id can differ from the SDK's call id)
+    if (row?.status === 'live') goLive(c);
   }, 1500);
 }
 
