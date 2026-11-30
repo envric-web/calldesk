@@ -757,7 +757,30 @@ function vgInvite(id) {
   const c = call;
   if (!c?.vgWait) return; // not taking a call in this tab: leave it ringing for the tab that is (rejecting here would cancel it everywhere)
   Object.assign(c, { vgWait: false, vgId: id });
-  vg.answer(id).then(() => goLive(c), e => { noteRec(c, `Couldn’t connect (${e?.message || e}).`); phoneEnded(c); });
+  vg.answer(id).then(() => { goLive(c); vgSound(c); }, e => { noteRec(c, `Couldn’t connect (${e?.message || e}).`); phoneEnded(c); });
+}
+
+// The caller's sound: make sure it plays (owner heard nothing on live tests although the recording had their voice), and show a level
+// meter so "is sound arriving?" can be seen. If the browser blocks it, a button turns it on.
+function vgSound(c) {
+  setTimeout(async () => {
+    const el = vg?.getAudioOutputElement?.();
+    if (!el || call !== c) return;
+    el.muted = false; el.volume = 1;
+    try { await el.play(); c.soundBlocked = false; } catch { c.soundBlocked = true; }
+    render();
+    const s = el.srcObject;
+    if (!s?.getAudioTracks?.().length) return;
+    const ctx = new AudioContext(), an = ctx.createAnalyser(), buf = new Float32Array(1024);
+    an.fftSize = 1024;
+    ctx.createMediaStreamSource(s).connect(an);
+    c.meterTimer = setInterval(() => {
+      if (call !== c || c.ended) { clearInterval(c.meterTimer); return ctx.close(); }
+      an.getFloatTimeDomainData(buf);
+      let x = 0; for (const v of buf) x += v * v;
+      meter(0, Math.sqrt(x / buf.length) * 4);
+    }, 120);
+  }, 800);
 }
 
 // Call button: the server answers this in-app call by dialing the customer from the business number (recorded) and logs the call row.
@@ -777,11 +800,14 @@ async function vgConnect(c, to) {
     if (row) c.room = row.twilio_sid; // the call row the server logged (its id can differ from the SDK's call id)
     if (row?.status === 'live') goLive(c);
   }, 1500);
+  vgSound(c);
 }
 
 function vgControls(c) {
   const mute = async () => { c.muted = !c.muted; await (c.muted ? vg.mute(c.vgId) : vg.unmute(c.vgId)).catch(() => {}); render(); };
   return [
+    c.soundBlocked ? h('button', { class: 'btn primary', onclick: async () => { await vg.getAudioOutputElement?.()?.play?.().catch(() => {}); c.soundBlocked = false; render(); } }, '🔊 Turn on sound') : null,
+    c.live ? h('div', { class: 'meters', 'aria-hidden': 'true' }, h('div', {}, h('span', {}, 'Caller sound'), h('i', { id: 'meter-them' }))) : null,
     h('div', { class: 'controls' },
       h('button', { class: 'ctl' + (c.muted ? ' on' : ''), 'aria-pressed': String(!!c.muted), disabled: !c.live || c.ended, onclick: mute }, c.muted ? 'Unmute' : 'Mute'),
       h('button', { class: 'ctl' + (c.live ? ' rec' : ''), disabled: true }, c.live ? '● Recording' : 'Records automatically')),
