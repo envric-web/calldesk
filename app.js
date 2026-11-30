@@ -747,6 +747,7 @@ async function vgConnect(c, ctx) {
   try { c.vgId = await vg.serverCall({ panel: c.panel, lead: c.lead?.id || '', name: c.name || '', ...ctx }); }
   catch (e) { c.vg = null; noteRec(c, `The call didn’t start (${e?.message || e}). Refresh the page and try again.`); return render(); }
   c.room = ctx.take || c.vgId;
+  setTimeout(() => vg.getAudioOutputElement?.()?.play?.().catch(() => {}), 2000); // in case the browser held back the caller's audio (autoplay rules)
   clearInterval(c.poll);
   c.poll = setInterval(async () => {
     if (call !== c || c.ended) return clearInterval(c.poll);
