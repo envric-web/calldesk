@@ -991,11 +991,11 @@ function sayCard(key, fallback, me, note) {
   const p = panels.find(x => x.panel_id === call.panel);
   let text = p?.panels?.say?.[key] || fallback;
   const card = h('div', { class: 'say-card' });
-  const view = () => card.replaceChildren(
+  const view = () => card.replaceChildren(...[
     h('div', { class: 'say-head' }, h('span', { class: 'eyebrow' }, 'Say this'),
       isOwner() ? h('button', { class: 'link say-edit', 'aria-label': 'Edit what you say here', onclick: edit }, '✎ Edit') : null),
     h('p', { class: 'quote', tabindex: '-1' }, `“${text.replaceAll('{me}', me)}”`),
-    note ? h('div', { class: 'muted small' }, note) : null);
+    note ? h('div', { class: 'muted small' }, note) : null].filter(Boolean)); // replaceChildren would print a null
   const edit = () => {
     const box = h('textarea', { rows: 3, maxlength: 600, 'aria-label': 'What you say' }, text);
     const save = async () => {
