@@ -65,7 +65,9 @@ const go = (view, id) => { location.hash = [route().panel, view, id].filter(Bool
 const membership = () => panels.find(p => p.panel_id === route().panel);
 const isAdmin = () => membership()?.role === 'admin';
 const needsApp = () => !phoneReady && !vgLine && !myApp.gv_number; // no cell on My phone yet (the phone the SignalWire line rings; Vonage needs none)
-const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages and adds leads
+const isOwner = () => owner; // the one account (brycen0407@gmail.com) that writes the press-1 messages, adds and deletes leads
+// Owner 2026-12-04: Customer support only for now. These sections are hidden, not deleted (their leads stay); remove an id to bring it back.
+const HIDDEN = ['betteridge', 'highline'];
 const show = el => $('#main').replaceChildren(el);
 const fail = e => show(h('div', { class: 'error', role: 'alert' }, "Couldn't load this page. ", e.message || String(e), ' Refresh to try again.'));
 const head = (title, ...actions) => h('div', { class: 'head' }, h('h2', { tabindex: '-1' }, title), h('div', { class: 'actions' }, actions));
@@ -209,7 +211,8 @@ async function start(u) {
 
 async function loadPanels() {
   try {
-    panels = await q(sb.from('members').select('panel_id, role, name, status, panels(name, say)').eq('user_id', user.id));
+    panels = (await q(sb.from('members').select('panel_id, role, name, status, panels(name, say)').eq('user_id', user.id)))
+      .filter(p => !HIDDEN.includes(p.panel_id));
   } catch (e) { return fail(e); }
   if (!panels.length) return waitForApproval();
   owner = !!(await sb.rpc('is_owner')).data;
@@ -236,7 +239,7 @@ function waitForApproval() {
   approvalTimer = setInterval(async () => {
     if (!user) return clearInterval(approvalTimer);
     const { data } = await sb.from('members').select('panel_id').eq('user_id', user.id);
-    if (data?.length) { clearInterval(approvalTimer); toast("You're in"); loadPanels(); }
+    if (data?.some(m => !HIDDEN.includes(m.panel_id))) { clearInterval(approvalTimer); toast("You're in"); loadPanels(); }
   }, 15000);
 }
 
@@ -269,11 +272,14 @@ async function render() {
   }, text)));
   if (location.hash !== lastHash && r.view !== 'call') show(skeleton());
   try {
-    const mem = await q(sb.from('members').select('user_id, name, status').eq('panel_id', r.panel));
+    const [mem, signups] = await Promise.all([q(sb.from('members').select('user_id, name, status').eq('panel_id', r.panel)),
+      isAdmin() ? q(sb.from('profiles').select('id, name, email')) : []]);
     people = Object.fromEntries(mem.map(x => [x.user_id, x.name || 'Unnamed']));
     team = mem;
+    const waiting = signups.filter(p => !mem.some(m => m.user_id === p.id)); // signed up, not added here yet
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
-      ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`)))] : []));
+      ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`))),
+      ...waiting.map(p => h('a', { class: 'mate', href: `#${r.panel}/team` }, h('span', { class: 'sdot' }), p.name || p.email, h('span', { class: 'pill' }, 'waiting')))] : []));
     const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View, phone: phoneView }[r.view] || queueView;
     const el = await view(r);
     if (id !== renderId) return; // a newer click won the race
@@ -1172,6 +1178,16 @@ async function automatedCall(l) {
   if (err) return alert(err);
   toast(`Automated call started to ${l.name || l.phone}`);
 }
+// Owner only (the database allows nobody else): the lead is gone for good. Its past calls stay in Calls; its booked call-backs go too.
+const deleteButton = (l, cls = 'btn small') => isOwner() ? h('button', { class: cls + ' ghost danger', onclick: () => deleteLead(l) }, 'Delete') : null;
+async function deleteLead(l) {
+  if (!confirm(`Delete ${l.name || l.phone || 'this lead'} for good? This can't be undone.\n\nPast calls stay in Calls; booked call-backs for this lead are removed.`)) return;
+  const b = await sb.from('bookings').delete().eq('lead_id', l.id);
+  const { data, error } = b.error ? b : await sb.from('leads').delete().eq('id', l.id).select('id');
+  if (error || !data?.length) return alert(error?.message || 'Only the owner can delete leads.');
+  toast(`${l.name || l.phone || 'Lead'} deleted`);
+  if (route().view === 'lead') location.hash = `#${l.panel_id}/leads/${statusOf(l.status)}`; else render();
+}
 
 async function leadsView({ panel, id }) {
   const tab = id in STATUSES ? id : 'call_now';
@@ -1214,7 +1230,7 @@ async function leadsView({ panel, id }) {
         const { error } = await sb.from('leads').update({ assigned_to: v || null }).eq('id', l.id);
         if (error) alert(error.message); else { toast(v ? `Sent to ${people[v]}` : 'Lead unassigned'); render(); }
       })) : null,
-      h('div', { class: 'row-actions' }, leadButtons(l)),
+      h('div', { class: 'row-actions' }, leadButtons(l), deleteButton(l)),
       h('span', { class: 'muted small right' }, when(l.created_at)))))
       : empty(tab === 'call_now' ? 'No leads waiting for a first call.' : `No ${tab === 'dead' ? 'dead leads' : STATUSES[tab]} leads.`));
 }
@@ -1232,7 +1248,7 @@ async function leadView({ panel, id }) {
   };
   return h('section', {},
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
-    head(lead.name || lead.phone || 'Lead', h('div', { class: 'row-actions' }, leadButtons(lead, 'btn'))),
+    head(lead.name || lead.phone || 'Lead', h('div', { class: 'row-actions' }, leadButtons(lead, 'btn'), deleteButton(lead, 'btn'))),
     h('div', { class: 'card kv' },
       kv('Phone', lead.phone), kv('Email', lead.email), kv('Source', lead.source), kv('Added', when(lead.created_at)),
       Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
@@ -1343,8 +1359,8 @@ async function teamView({ panel }) {
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
   const SECTION = { betteridge: 'Watch leads', highline: 'Website Leads', support: 'Customer support' };
-  // people who chose this section at sign-up, plus older accounts that chose nothing
-  const waiting = profiles.filter(p => !inPanel.has(p.id) && (p.requested_panel === panel || !p.requested_panel));
+  // everyone who signed up and isn't in this section yet, whatever section they picked (a pick for a hidden section left them invisible)
+  const waiting = profiles.filter(p => !inPanel.has(p.id));
   const panelName = membership().panels.name;
   const act = async (promise, msg) => { const { error } = await promise; if (error) alert(error.message); else { toast(msg); render(); } };
   const add = (p, role) => () => act(sb.from('members').insert({ user_id: p.id, panel_id: panel, role, name: p.name }), `${p.name || p.email} added as ${role}`);
