@@ -1206,7 +1206,7 @@ function readLine(cells, head) {
     if (!p.details.CVV) { const i = p.loose.findIndex(l => /^\d{3,4}$/.test(l.trim())); if (i >= 0) p.details.CVV = p.loose.splice(i, 1)[0].trim(); }
   }
   if (!p.name) {    const i = p.loose.findIndex(looksLikeName);
-    if (i >= 0) { // "Mike Jones Rolex Submariner" with nothing between: the first two words are the name, the rest a note
+    if (i >= 0) { // "Mike Jones needs a refund" with nothing between: the first two words are the name, the rest a note
       const w = p.loose[i].split(' ');
       if (w.length > 3) p.loose[i] = w.slice(2).join(' '), p.name = w.slice(0, 2).join(' '); else p.name = p.loose.splice(i, 1)[0];
     }
@@ -1455,7 +1455,6 @@ async function teamView({ panel }) {
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
-  const SECTION = { betteridge: 'Watch leads', highline: 'Website Leads', support: 'Customer support' };
   // everyone who signed up and isn't in this section yet, whatever section they picked (a pick for a hidden section left them invisible)
   const waiting = profiles.filter(p => !inPanel.has(p.id));
   const panelName = membership().panels.name;
@@ -1482,7 +1481,7 @@ async function teamView({ panel }) {
     h('h3', {}, `Waiting to join ${panelName}`),
     waiting.length ? h('div', { class: 'list' }, waiting.map(p => h('div', { class: 'row' },
       h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
-      h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}${p.requested_panel ? ' · chose ' + (SECTION[p.requested_panel] || p.requested_panel) : ' · no section chosen'}`)),
+      h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}`)),
       h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add as member'),
       h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'))))
       : h('p', { class: 'muted' }, 'Nobody waiting right now.'),
