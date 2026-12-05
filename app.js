@@ -1451,15 +1451,18 @@ async function phoneView() {
 async function teamView({ panel }) {
   if (!isAdmin()) return empty('Only admins can manage the team.');
   const [profiles, mem] = await Promise.all([
-    q(sb.from('profiles').select('id, email, name, created_at, requested_panel, gv_number').order('created_at', { ascending: false })),
+    q(sb.from('profiles').select('id, email, name, created_at, declined_at, gv_number').order('created_at', { ascending: false })),
     q(sb.from('members').select('user_id, role, name, status, cell').eq('panel_id', panel)),
   ]);
   const inPanel = new Set(mem.map(m => m.user_id)), byId = Object.fromEntries(profiles.map(p => [p.id, p]));
-  // everyone who signed up and isn't in this section yet, whatever section they picked (a pick for a hidden section left them invisible)
-  const waiting = profiles.filter(p => !inPanel.has(p.id));
+  const notIn = profiles.filter(p => !inPanel.has(p.id)); // signed up, not in this section yet
+  const waiting = notIn.filter(p => !p.declined_at), declined = notIn.filter(p => p.declined_at);
   const panelName = membership().panels.name;
   const act = async (promise, msg) => { const { error } = await promise; if (error) alert(error.message); else { toast(msg); render(); } };
   const add = (p, role) => () => act(sb.from('members').insert({ user_id: p.id, panel_id: panel, role, name: p.name }), `${p.name || p.email} added as ${role}`);
+  // Decline (owner only): the person keeps their account but drops off the waiting list and can't be let in. Reversible with Undo.
+  const decline = p => () => { if (confirm(`Decline ${p.name || p.email}? They won't be able to join, and they drop off this list. You can undo it.`)) act(sb.rpc('set_signup_declined', { target: p.id, declined: true }), `${p.name || p.email} declined`); };
+  const undecline = p => () => act(sb.rpc('set_signup_declined', { target: p.id, declined: false }), `${p.name || p.email} back on the waiting list`);
   const rename = m => () => {
     const name = prompt('Name shown in the app and the call script', m.name || '');
     if (name != null) act(sb.from('members').update({ name: name.trim() || null }).eq('user_id', m.user_id).eq('panel_id', panel), 'Name saved');
@@ -1483,8 +1486,15 @@ async function teamView({ panel }) {
       h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
       h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}`)),
       h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add as member'),
-      h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'))))
+      h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'),
+      isOwner() ? h('button', { class: 'btn small ghost danger', onclick: decline(p) }, 'Decline') : null)))
       : h('p', { class: 'muted' }, 'Nobody waiting right now.'),
+    isOwner() && declined.length ? h('details', { class: 'declined' },
+      h('summary', { class: 'muted small' }, `Declined (${declined.length})`),
+      h('div', { class: 'list' }, declined.map(p => h('div', { class: 'row' },
+        h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
+        h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · declined`)),
+        h('button', { class: 'btn small ghost', onclick: undecline(p) }, 'Undo'))))) : null,
     h('h3', {}, `In ${panelName}`),
     h('div', { class: 'list' }, mem.map(m => {
       const p = byId[m.user_id] || {}, self = m.user_id === user.id, label = m.name || p.name || p.email || 'Unnamed';
