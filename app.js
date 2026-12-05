@@ -1151,7 +1151,11 @@ const LABEL_TITLES = [...CSV_CARD, ...CSV_EXP, ...CSV_CVV, ...CSV_MORE];
 // Column titles are tidied to what the lead shows, so any file's headers read properly ("bank_brand" → "Bank").
 const pretty = t => { const k = labelOf(t); const hit = [...CSV_CARD, ...CSV_EXP, ...CSV_CVV, ...CSV_MORE].find(l => k === l || k.replace(/[ _]/g, "") === l.replace(/[ _]/g, "")); if (!hit) return t.trim().replace(/[_]+/g, " ").replace(/\b\p{Ll}/gu, c => c.toUpperCase()); return hit.split(" ").map(w => w[0].toUpperCase() + w.slice(1)).join(" ").replace("Cvv", "CVV").replace("Ssn", "SSN").replace("Dob", "DOB"); };
 // a number the phones can dial: 10 digits, 11 starting with 1, or + and a country code
-const findPhone = s => [...s.matchAll(PHONE_RE)].find(m => { const d = m[0].replace(/\D/g, ''); return d.length === 10 || (d.length === 11 && d[0] === '1') || (m[0][0] === '+' && d.length > 8 && d.length < 16); });
+const findPhone = s => {
+  const check = m => { const d = m[0].replace(/\D/g, ''); return d.length === 10 || (d.length === 11 && d[0] === '1') || (m[0][0] === '+' && d.length > 8 && d.length < 16); };
+  // first pass takes the whole run ("123 216-555-0199" is 13 digits, so it fails); the second retries inside it
+  return [...s.matchAll(PHONE_RE)].find(check) || [...s.matchAll(/\b\(?[2-9]\d{2}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g)].find(check);
+};
 const looksLikeName = s => /^\p{L}[\p{L} .'"-]{1,50}$/u.test(s) && s.split(' ').length <= 5 && !LABELS.includes(labelOf(s));
 const blankRow = r => !r.some(c => c.trim());
 
