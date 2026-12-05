@@ -26,6 +26,7 @@ const NAV_ICONS = { // static, lucide-style outlines
   calls: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4l2.7.7a2 2 0 0 1 1.7 2z"/>',
   recordings: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
   bookings: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  script: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>',
   team: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
   press1: '<path d="M15 3h6v6M21 3l-7 7"/><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3"/>',
@@ -43,7 +44,7 @@ function toast(msg) {
 const skeleton = () => h('section', { class: 'skeleton', 'aria-busy': 'true' }, h('i', { class: 'sk-title' }),
   h('div', { class: 'list' }, [1, 2, 3, 4].map(() => h('div', { class: 'row' }, h('i', { class: 'sk-avatar' }), h('div', { class: 'grow' }, h('i', { class: 'sk-line' }), h('i', { class: 'sk-line short' }))))));
 
-const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings', phone: 'My phone' };
+const VIEWS = { queue: 'Queue', leads: 'Leads', calls: 'Calls', recordings: 'Saved Call Recordings', bookings: 'Bookings', script: 'My script', phone: 'My phone' };
 // Lead tags. The queue takes call_now; each call's outcome moves the lead to its tag.
 const STATUSES = { call_now: 'Call Now', left_vm: 'Left Voicemail', call_back: 'Call Back', in_progress: 'In Progress', won: 'Won', dead: 'Dead Lead' };
 const OUTCOME_STATUS = { 'Call back later': 'call_back', 'Left voicemail': 'left_vm', 'Not answering': 'call_now', 'No answer': 'call_now', 'Not interested': 'dead', 'Dead lead': 'dead', 'Not a fit': 'dead', 'Deal agreed': 'won' }; // others → in_progress
@@ -52,6 +53,7 @@ const OUTCOME_TONE = { 'Call back later': 'violet', 'Left voicemail': 'amber', '
 const statusOf = s => s in STATUSES ? s : s === 'new' ? 'call_now' : 'in_progress';
 const AGENT = { available: 'Available', break: 'Break', offline: 'Offline' };
 let user = null, panels = [], people = {}, call = null, renderId = 0, agentStatus = 'offline', dialing = 0, lastHash = null, focusNext = null, signup = false, approvalTimer = null, device = null, phoneReady = false, team = [], owner = false, myApp = {}, swLine = false, vg = null, vgReady = false, vgLine = false;
+let myScript = '', myScriptUser = null, scriptDraft = null; // the signed-in person's own call script; scriptDraft = text being edited (survives a redraw)
 
 const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const iso = ms => new Date(ms).toISOString();
@@ -224,23 +226,32 @@ async function loadPanels() {
   startPhone();
   if (vgLine) startVonage();
   // land on a page this person may see (e.g. not the admin-only Team page left in the address bar)
-  const target = !membership() ? panels[0].panel_id : ['team', 'press1'].includes(route().view) && !isAdmin() ? route().panel : null;
+  const target = !membership() ? panels[0].panel_id : route().view === 'team' && !isAdmin() ? route().panel : null;
   if (target) location.hash = target; // hashchange renders
   else render();
 }
 
 // New sign-ups see nothing until a panel admin adds them on the Team page; this opens the app as soon as they do.
+// If the owner declines their request, they're told so (and it switches back if the owner undoes it).
 function waitForApproval() {
-  show(h('section', { class: 'waiting enter' }, h('div', { class: 'card' },
-    h('h2', { tabindex: '-1' }, "You're signed up"),
-    h('p', {}, 'An admin needs to add you to a panel before you can see leads and calls. This page opens by itself as soon as they do.'),
-    h('p', { class: 'muted small' }, 'Signed in as ', user.email))));
-  clearInterval(approvalTimer);
-  approvalTimer = setInterval(async () => {
+  let shown = null;
+  const check = async () => {
     if (!user) return clearInterval(approvalTimer);
-    const { data } = await sb.from('members').select('panel_id').eq('user_id', user.id);
-    if (data?.some(m => !HIDDEN.includes(m.panel_id))) { clearInterval(approvalTimer); toast("You're in"); loadPanels(); }
-  }, 15000);
+    const [{ data: mem }, { data: me }] = await Promise.all([sb.from('members').select('panel_id').eq('user_id', user.id),
+      sb.from('profiles').select('declined_at').eq('id', user.id).maybeSingle()]);
+    if (mem?.some(m => !HIDDEN.includes(m.panel_id))) { clearInterval(approvalTimer); toast("You're in"); return loadPanels(); }
+    const state = me?.declined_at ? 'declined' : 'waiting';
+    if (state === shown) return;
+    shown = state;
+    show(h('section', { class: 'waiting enter' }, h('div', { class: 'card' },
+      state === 'declined' ? h('h2', { tabindex: '-1' }, 'Request declined') : h('h2', { tabindex: '-1' }, "You're signed up"),
+      h('p', {}, state === 'declined' ? 'Your request to join Call Desk was declined.'
+        : 'An admin needs to add you before you can see leads and calls. This page opens by itself as soon as they do.'),
+      h('p', { class: 'muted small' }, 'Signed in as ', user.email))));
+  };
+  clearInterval(approvalTimer);
+  approvalTimer = setInterval(check, 15000);
+  check();
 }
 
 async function setStatus(s) {
@@ -259,11 +270,11 @@ async function render() {
   if (r.view === 'call' && !call) { go('queue'); return; }
   document.body.dataset.panel = r.panel;
   $('#panels').replaceChildren(...panels.map(p => h('a', { href: '#' + p.panel_id, class: p.panel_id === r.panel ? 'panel on' : 'panel', 'data-panel': p.panel_id },
-    h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name), p.role === 'admin' ? h('span', { class: 'role' }, 'admin') : null)));
+    h('span', { class: 'dot' }), h('span', { class: 'grow' }, p.panels.name))));
   $('#nav').replaceChildren(
     ...Object.entries(VIEWS).filter(([v]) => !(v === 'phone' && vgLine)).map(([v, text]) => h('a', { href: `#${r.panel}/${v}`, class: r.view === v || (r.view === 'lead' && v === 'leads') ? 'on' : '' }, navIcon(v), text,
       v === 'phone' && needsApp() ? h('span', { class: 'pill' }, 'Add cell') : null)),
-    isAdmin() ? h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls') : '',
+    h('a', { href: `#${r.panel}/press1`, class: r.view === 'press1' ? 'on' : '' }, navIcon('press1'), 'Press-1 calls'),
     isAdmin() ? h('a', { href: `#${r.panel}/team`, class: r.view === 'team' ? 'on' : '' }, navIcon('team'), 'Team') : '',
     call ? h('a', { href: `#${call.panel}/call`, class: (call.live ? 'oncall-link' : 'opencall-link') + (r.view === 'call' ? ' on' : '') },
       call.live ? [h('span', { class: 'live' }), 'On call ', h('b', { 'data-since': iso(call.pickedAt) }, ago(call.pickedAt))] : 'Open call') : '');
@@ -280,7 +291,7 @@ async function render() {
     $('#team').replaceChildren(...(isAdmin() ? [h('div', { class: 'eyebrow' }, 'Team'),
       ...mem.map(m => h('div', { class: 'mate' }, h('span', { class: 'sdot ' + m.status, title: AGENT[m.status] }), m.name || 'Unnamed', h('span', { class: 'sr' }, ` (${AGENT[m.status]})`))),
       ...waiting.map(p => h('a', { class: 'mate', href: `#${r.panel}/team` }, h('span', { class: 'sdot' }), p.name || p.email, h('span', { class: 'pill' }, 'waiting')))] : []));
-    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, team: teamView, press1: press1View, phone: phoneView }[r.view] || queueView;
+    const view = { queue: queueView, call: callView, leads: leadsView, lead: leadView, calls: callsView, recordings: recordingsView, bookings: bookingsView, script: scriptView, team: teamView, press1: press1View, phone: phoneView }[r.view] || queueView;
     const el = await view(r);
     if (id !== renderId) return; // a newer click won the race
     const fresh = location.hash !== lastHash;
@@ -295,12 +306,13 @@ async function render() {
   } catch (e) { if (id === renderId) fail(e); }
 }
 
-// ---------- queue: my Call Now leads + my callbacks due, longest waiting first (admins hand out leads on the Leads page) ----------
+// ---------- queue: every Call Now lead in the section + my callbacks due, longest waiting first ----------
+// Owner 2026-12-05: no handing out leads; everyone in the section sees and calls every lead.
 
 async function queueItems(panel) {
   const soon = new Date(Date.now() + 15 * 60e3).toISOString();
   const [leads, cbs] = await Promise.all([
-    q(sb.from('leads').select('id, name, phone, email, source, status, created_at, assigned_to').eq('panel_id', panel).eq('assigned_to', user.id).eq('status', 'call_now').order('created_at').limit(100)),
+    q(sb.from('leads').select('id, name, phone, email, source, status, created_at').eq('panel_id', panel).eq('status', 'call_now').order('created_at').limit(100)),
     q(sb.from('bookings').select('*').eq('panel_id', panel).eq('user_id', user.id).is('done_at', null).lte('starts_at', soon).order('starts_at').limit(100)),
   ]);
   return [
@@ -702,30 +714,44 @@ async function startVonage() {
 // Busy = on a live call or one being connected. An open call screen that isn't live (a wrap-up, a Call screen that never connected) doesn't
 // hide "Take call now" (live test: a leftover open screen hid it while the lead waited); taking the call replaces that screen.
 const onCall = () => !!call && (call.live || (!!call.vg && !call.ended));
+// Owner 2026-12-05: Hold. A caller you put on hold (or who presses 1 while you're on a call) sits quietly at the top,
+// "on hold · pick up whenever", no ringing. They keep hearing hold on the phone (up to ~10 min, press1 HOLD_ROUNDS).
+let held = new Set();
 async function checkWaiting() {
-  if (!vgReady || !user || agentStatus !== 'available' || onCall()) waitingNow = [];
+  if (!vgReady || !user || agentStatus !== 'available') waitingNow = [];
   else waitingNow = (await sb.rpc('waiting_calls')).data || [];
+  if (onCall()) waitingNow.forEach(w => held.add(w.sid)); // busy: anyone waiting goes on hold for you, no ring
+  held = new Set([...held].filter(sid => waitingNow.some(w => w.sid === sid))); // taken by someone else or hung up
   drawTakeBar();
 }
 
 function drawTakeBar() {
-  const w = waitingNow[0];
-  ringing(!!w);
+  const busy = onCall(), fresh = waitingNow.filter(w => !held.has(w.sid)), onHold = waitingNow.filter(w => held.has(w.sid)), w = fresh[0];
+  ringing(!!w && !busy);
   let bar = $('#takebar');
-  if (!w) return bar?.remove();
-  const key = w.sid + waitingNow.length;
-  if (bar?.dataset.key === key) return; // unchanged: keep the button (and keyboard focus) as it is
+  if (!waitingNow.length) return bar?.remove();
+  const key = [busy, ...fresh.map(x => x.sid), '|', ...onHold.map(x => x.sid)].join(',');
+  if (bar?.dataset.key === key) return; // unchanged: keep the buttons (and keyboard focus) as they are
   if (!bar) { bar = h('div', { id: 'takebar', role: 'alert' }); document.body.append(bar); }
   bar.dataset.key = key;
-  const where = panels.length > 1 ? panels.find(p => p.panel_id === w.panel_id)?.panels.name : '';
-  bar.replaceChildren(h('span', { class: 'live' }),
-    h('div', { class: 'grow' }, h('strong', {}, `${w.name || usPhone(w.phone) || 'A caller'} ${w.kind === 'ivr' ? 'pressed 1' : 'is calling'}`),
-      h('div', { class: 'small' }, [where, 'waiting ', h('b', { 'data-since': w.created_at }, ago(w.created_at)), waitingNow.length > 1 ? ` · ${waitingNow.length - 1} more` : ''].filter(Boolean))),
-    h('button', { class: 'btn primary', onclick: () => takeCall(w) }, phoneIcon(), 'Take call now'));
+  bar.classList.toggle('quiet', !w);
+  const who = x => x.name || usPhone(x.phone) || 'A caller';
+  const where = x => panels.length > 1 ? panels.find(p => p.panel_id === x.panel_id)?.panels.name : '';
+  bar.replaceChildren(
+    w ? h('div', { class: 'tb-row' }, h('span', { class: 'live' }),
+      h('div', { class: 'grow' }, h('strong', {}, `${who(w)} ${w.kind === 'ivr' ? 'pressed 1' : 'is calling'}`),
+        h('div', { class: 'small' }, [where(w), 'waiting ', h('b', { 'data-since': w.created_at }, ago(w.created_at)), fresh.length > 1 ? ` · ${fresh.length - 1} more` : ''].filter(Boolean))),
+      h('button', { class: 'btn ghost', onclick: () => { held.add(w.sid); drawTakeBar(); } }, 'Hold'),
+      h('button', { class: 'btn primary', onclick: () => takeCall(w) }, phoneIcon(), 'Take call now')) : '',
+    ...onHold.map(x => h('div', { class: 'tb-row' }, h('span', { class: 'hold-dot', 'aria-hidden': 'true' }),
+      h('div', { class: 'grow' }, h('strong', {}, `${who(x)} is on hold`),
+        h('div', { class: 'small' }, [where(x), busy ? 'Pick up when your call ends · waiting ' : 'Pick up whenever · waiting ', h('b', { 'data-since': x.created_at }, ago(x.created_at))].filter(Boolean))),
+      h('button', { class: 'btn', disabled: busy, title: busy ? 'Finish your call first' : null, onclick: () => takeCall(x) }, phoneIcon(), 'Pick up'))));
 }
 
 function takeCall(w) {
   if (onCall() || !vgReady) return;
+  held.delete(w.sid);
   waitingNow = [];
   drawTakeBar();
   if (w.panel_id !== route().panel) location.hash = w.panel_id;
@@ -954,7 +980,7 @@ async function discard() {
 }
 
 async function callView() {
-  const items = await queueItems(call.panel).catch(() => []);
+  const [items] = await Promise.all([queueItems(call.panel).catch(() => []), loadMyScript()]);
   const set = k => e => { call[k] = e.target.value; };
   const state = call.live ? 'live' : call.ended ? 'ended' : 'ready';
   return h('section', { class: 'oncall' },
@@ -980,102 +1006,81 @@ async function callView() {
         state === 'ready' && !call.tw && !call.sw && !call.vg ? [
           h('button', { class: 'pickup', onclick: pickup }, phoneIcon(), call.kind === 'in' ? 'Start call' : 'They answered · Start call'),
           h('p', { class: 'muted small' }, 'Call them from your phone, tap this when they answer, and take notes here.'),
+          h('button', { class: 'link', onclick: () => { call.ended = true; stopRecording(call); focusNext = '#coach input[name=outcome]'; render(); } }, 'No answer? Log the call'),
         ] : null,
         state === 'live' && !call.tw && !call.sw && !call.vg ? h('button', { class: 'end', onclick: hangup }, phoneIcon(), 'End call') : null,
         h('div', { class: 'recnote', id: 'recnote', role: 'status', 'aria-live': 'polite', hidden: !call.recNote }, call.recNote)),
       h('div', { class: 'card notes' },
-        label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)))),
-    h('div', { class: 'col' }, aiCard(), coachCard()),
+        label('Notes', h('textarea', { rows: 7, placeholder: 'Add the details you want to remember…', oninput: set('notes') }, call.notes)),
+        call.ended ? null : label('Book a call-back (date and time)', h('input', { type: 'datetime-local', value: call.cbAt, oninput: set('cbAt') })))),
+    // owner 2026-12-05: no "what to say next" on calls (no step script, no AI tips). Just notes, a call-back time, and your own script.
+    h('div', { class: 'col' }, call.ended ? wrapCard() : myScriptCard()),
     h('aside', { class: 'card side-queue' },
       h('div', { class: 'qhead' }, h('span', { class: 'live' }), 'Call queue ', h('span', { class: 'count' }, items.length)),
       items.length ? items.map(queueRow) : h('p', { class: 'muted small pad' }, 'Queue is clear.')));
 }
 
-// "Say this": the line for this step of the call. The owner can reword any of them (✎ Edit); saved per business in panels.say
-// ({ step id: text }, 'wrap' = the wrap-up line) and used by everyone in that business. {me} becomes the agent's first name.
-function sayCard(key, fallback, me, note) {
-  const p = panels.find(x => x.panel_id === call.panel);
-  let text = p?.panels?.say?.[key] || fallback;
-  const card = h('div', { class: 'say-card' });
-  const view = () => card.replaceChildren(...[
-    h('div', { class: 'say-head' }, h('span', { class: 'eyebrow' }, 'Say this'),
-      isOwner() ? h('button', { class: 'link say-edit', 'aria-label': 'Edit what you say here', onclick: edit }, '✎ Edit') : null),
-    h('p', { class: 'quote', tabindex: '-1' }, `“${text.replaceAll('{me}', me)}”`),
-    note ? h('div', { class: 'muted small' }, note) : null].filter(Boolean)); // replaceChildren would print a null
-  const edit = () => {
-    const box = h('textarea', { rows: 3, maxlength: 600, 'aria-label': 'What you say' }, text);
-    const save = async () => {
-      const next = box.value.trim(), say = { ...(p.panels.say || {}) };
-      if (next && next !== fallback) say[key] = next; else delete say[key]; // blank = back to the original line
-      const { data, error } = await sb.from('panels').update({ say }).eq('id', call.panel).select('id');
-      if (error || !data?.length) return alert(`Couldn't save: ${error?.message || 'only the owner can change these lines'}`);
-      p.panels.say = say;
-      text = next || fallback;
-      toast('Saved');
-      view();
-    };
-    card.replaceChildren(h('div', { class: 'eyebrow' }, 'Say this'), box,
-      h('p', { class: 'muted small' }, '{me} becomes your first name. Leave it empty to go back to the original line.'),
-      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: save }, 'Save'), h('button', { class: 'btn ghost', onclick: view }, 'Cancel')));
-    box.focus();
-  };
-  view();
-  return card;
+// After the call: pick an outcome (moves the lead), keep or set a call-back time, save.
+function wrapCard() {
+  return h('div', { class: 'card coach enter', id: 'coach' },
+    h('div', { class: 'coach-head' }, h('strong', {}, 'Wrap up')),
+    h('p', { class: 'muted small' }, 'Pick an outcome. It moves the lead to the right tab.'),
+    wrapUp([]),
+    call.pickedAt ? null : h('button', { class: 'link', onclick: () => { call.ended = call.reachedEnd = false; render(); } }, '← Back'));
 }
 
-function coachCard() {
-  const S = scriptFor(call.panel), top = call.hist.at(-1), step = S.steps[top.id], n = call.hist.length;
-  const redraw = () => { const el = coachCard(); $('#coach').replaceWith(el); if (!el.querySelector('input')) el.querySelector('.quote')?.focus({ preventScroll: true }); };
-  const answered = (call.reachedEnd ? call.hist : call.hist.slice(0, -1)).filter(x => S.steps[x.id].k && x.a);
-  const me = (panels.find(p => p.panel_id === call.panel)?.name || user.email.split('@')[0]).split(' ')[0];
-
-  if (call.ended) return h('div', { class: 'card coach enter', id: 'coach' },
-    h('div', { class: 'coach-head' }, h('strong', {}, 'Wrap up')),
-    sayCard('wrap', 'Thanks for your time. I’ll be in touch.', me, 'Pick an outcome. It moves the lead to the right tab.'),
-    wrapUp(answered),
-    call.pickedAt ? null : h('button', { class: 'link', onclick: () => { call.ended = call.reachedEnd = false; render(); } }, '← Back'));
-
-  const answer = (a, next, outcome) => {
-    top.a = a;
-    if (outcome) call.outcome = outcome;
-    if (next !== 'end') { call.hist.push({ id: next }); return redraw(); }
-    call.reachedEnd = true;
-    if (call.live) hangup(); else { call.ended = true; stopRecording(call); focusNext = '#coach input[name=outcome]'; render(); } // never answered: drop the ringing
+// Each person's own script: they write it (My script page, or here), and it sits on their screen during every call.
+async function loadMyScript() {
+  if (myScriptUser === user.id) return;
+  const { data } = await sb.from('profiles').select('my_script').eq('id', user.id).maybeSingle();
+  myScript = data?.my_script || '';
+  myScriptUser = user.id;
+}
+function myScriptCard(big) {
+  const card = h('div', { class: 'card myscript' });
+  const view = () => card.replaceChildren(
+    h('div', { class: 'coach-head' }, h('strong', {}, 'My script'),
+      h('button', { class: 'link', style: 'margin-left: auto', onclick: edit }, myScript ? '✎ Edit' : '+ Write my script')),
+    myScript ? h('p', { style: 'white-space: pre-wrap; margin: 0' }, myScript)
+      : h('p', { class: 'muted small' }, 'Write your own script here if you want one. It shows on your screen during every call.'));
+  const edit = () => {
+    if (scriptDraft === null) scriptDraft = myScript;
+    const box = h('textarea', { rows: big ? 16 : 10, maxlength: 5000, 'aria-label': 'My script', placeholder: 'What you want in front of you on calls…', oninput: e => { scriptDraft = e.target.value; } }, scriptDraft);
+    const save = async () => {
+      const next = box.value.trim();
+      const { error } = await sb.from('profiles').update({ my_script: next || null }).eq('id', user.id);
+      if (error) return alert(`Couldn't save: ${error.message}`);
+      myScript = next;
+      scriptDraft = null;
+      toast('Script saved');
+      view();
+    };
+    card.replaceChildren(h('div', { class: 'coach-head' }, h('strong', {}, 'My script')), box,
+      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: save }, 'Save'),
+        h('button', { class: 'btn ghost', onclick: () => { scriptDraft = null; view(); } }, 'Cancel')));
+    box.focus();
   };
-  let body;
-  if (step.input) {
-    const input = h('input', { placeholder: step.input, value: top.a || '', 'aria-label': step.k });
-    body = h('form', { class: 'choices', onsubmit: e => { e.preventDefault(); answer(input.value.trim(), step.next); } },
-      input, h('div', {}, h('button', { class: 'btn primary' }, 'Next step →')));
-    setTimeout(() => input.focus());
-  } else body = h('div', { class: 'choices' }, step.opts.map(([text, next, outcome]) =>
-    h('button', { class: 'choice', onclick: () => answer(text, next, outcome) }, text)));
-
-  return h('div', { class: 'card coach enter', id: 'coach' },
-    h('div', { class: 'coach-head' }, h('span', { class: 'live' }), h('strong', {}, 'Call script'),
-      h('span', { class: 'muted small' }, call.kind === 'in' ? 'Incoming' : 'Outgoing')),
-    sayCard(top.id, step.say, me),
-    h('div', { class: 'step' },
-      h('div', { class: 'step-head' }, h('span', { class: 'eyebrow' }, `STEP ${n}`), h('strong', {}, step.k || 'Explain'),
-        h('span', { class: 'segs', 'aria-hidden': 'true' }, Array.from({ length: Math.max(n, 7) }, (_, i) => h('i', { class: i < n ? 'on' : '' })))),
-      body,
-      answered.length ? h('div', { class: 'covered' }, `✓ ${answered.length} covered · `, answered.map(x => `${S.steps[x.id].k}: ${x.a}`).join(' · ')) : null),
-    n > 1 ? h('button', { class: 'link', onclick: () => { call.hist.pop(); redraw(); } }, '← Back') : null,
-    S.faq.length ? h('details', { class: 'faq' }, h('summary', {}, 'If they ask…'),
-      S.faq.map(([qq, a]) => h('div', {}, h('strong', {}, qq), h('p', {}, a)))) : null);
+  if (scriptDraft !== null) edit(); else view(); // a redraw mid-edit keeps what they typed
+  return card;
+}
+async function scriptView() {
+  await loadMyScript();
+  return h('section', {}, head('My script'),
+    h('p', { class: 'muted' }, 'Write your own script if you want one. It shows on your screen during every call.'),
+    myScriptCard(true));
 }
 
 function wrapUp(answered) {
   const S = scriptFor(call.panel);
   const cb = h('input', { type: 'datetime-local', value: call.cbAt, required: call.outcome === 'Call back later', oninput: e => { call.cbAt = e.target.value; } });
   const cbField = label('Call back on (date and time)', cb, true);
-  cbField.hidden = call.outcome !== 'Call back later';
+  cbField.hidden = call.outcome !== 'Call back later' && !call.cbAt; // a call-back booked during the call shows here too
   const outcome = h('fieldset', { class: 'outcomes' }, h('legend', {}, 'How did it go?'), S.outcomes.map(o =>
     h('label', { class: 'chip ' + (OUTCOME_TONE[o] || 'blue') },
       h('input', { type: 'radio', name: 'outcome', value: o, required: true, checked: o === call.outcome, onchange: () => {
         call.outcome = o;
         cb.required = o === 'Call back later';
-        cbField.hidden = !cb.required;
+        cbField.hidden = !cb.required && !call.cbAt;
         if (cb.required) cb.focus();
       } }), h('span', {}, o))));
   return h('form', { class: 'form', onsubmit: async e => {
@@ -1306,14 +1311,13 @@ async function leadsView({ panel, id }) {
       e.preventDefault();
       const f = new FormData(e.target), notes = f.get('notes');
       const ok = await save(e.target, sb.from('leads').insert({
-        panel_id: panel, assigned_to: f.get('assigned_to') || null, source: 'Added by hand', status: 'call_now',
+        panel_id: panel, source: 'Added by hand', status: 'call_now',
         name: f.get('name'), phone: f.get('phone'), email: f.get('email'), details: notes ? { Notes: notes } : {},
       }));
       if (ok) { toast('Lead added'); render(); }
     } },
       h('div', { class: 'grid2' }, field('Name', 'name', { required: true }), field('Phone', 'phone', { type: 'tel' }),
-        field('Email', 'email', { type: 'email' }), field('Notes', 'notes'),
-        label('Send to', h('select', { name: 'assigned_to' }, [['', 'Unassigned (send later)'], ...Object.entries(people)].map(([v, t]) => h('option', { value: v }, t))))),
+        field('Email', 'email', { type: 'email' }), field('Notes', 'notes')),
       h('div', {}, h('button', { class: 'btn primary' }, 'Save lead'))) : null,
     h('nav', { class: 'tabs', 'aria-label': 'Lead tags' }, Object.entries(STATUSES).map(([k, text]) =>
       h('a', { href: `#${panel}/leads/${k}`, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null },
@@ -1323,10 +1327,6 @@ async function leadsView({ panel, id }) {
       h('a', { class: 'grow plain', href: `#${panel}/lead/${l.id}` }, h('strong', {}, l.name || l.phone || 'No name'),
         h('div', { class: 'muted small' }, [l.phone, l.source].filter(Boolean).join(' · ')),
         nextCall[l.id] ? h('div', { class: 'small accent' }, 'Call back ', when(nextCall[l.id])) : null),
-      isAdmin() ? h('label', { class: 'assign' }, h('span', { class: 'sr' }, 'Send to'), select([['', 'Unassigned'], ...Object.entries(people)], l.assigned_to, async v => {
-        const { error } = await sb.from('leads').update({ assigned_to: v || null }).eq('id', l.id);
-        if (error) alert(error.message); else { toast(v ? `Sent to ${people[v]}` : 'Lead unassigned'); render(); }
-      })) : null,
       h('div', { class: 'row-actions' }, leadButtons(l), deleteButton(l)),
       h('span', { class: 'muted small right' }, when(l.created_at)))))
       : empty(tab === 'call_now' ? 'No leads waiting for a first call.' : `No ${tab === 'dead' ? 'dead leads' : STATUSES[tab]} leads.`));
@@ -1341,7 +1341,7 @@ async function leadView({ panel, id }) {
   ]);
   const update = async patch => {
     const { error } = await sb.from('leads').update(patch).eq('id', id);
-    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : patch.assigned_to ? `Sent to ${people[patch.assigned_to]}` : 'Saved'); render(); }
+    if (error) alert(error.message); else { toast(patch.status ? `Moved to ${STATUSES[patch.status]}` : 'Saved'); render(); }
   };
   return h('section', {},
     h('a', { href: `#${panel}/leads/${statusOf(lead.status)}`, class: 'back' }, '← Leads'),
@@ -1350,8 +1350,6 @@ async function leadView({ panel, id }) {
       kv('Phone', lead.phone), kv('Email', lead.email), kv('Source', lead.source), kv('Added', when(lead.created_at)),
       Object.entries(lead.details || {}).map(([k, v]) => kv(k, typeof v === 'object' ? JSON.stringify(v) : String(v))),
       h('label', { class: 'kv-row' }, h('span', {}, 'Tag'), select(Object.entries(STATUSES), statusOf(lead.status), v => update({ status: v }))),
-      isAdmin() ? h('label', { class: 'kv-row' }, h('span', {}, 'Assigned to'),
-        select([['', 'Unassigned'], ...Object.entries(people)], lead.assigned_to, v => update({ assigned_to: v || null }))) : null,
       lead.dnc ? h('div', { class: 'kv-row' }, h('span', {}, 'Calls'), h('div', {}, 'Do not call (pressed 9 to opt out)')) : null),
     h('h3', {}, 'Calls'), calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : h('p', { class: 'muted' }, 'No calls yet.'),
     h('h3', {}, 'Bookings'), bookings.length ? h('div', { class: 'list' }, bookings.map(b => bookingRow(b, true))) : h('p', { class: 'muted' }, 'Nothing booked.'));
@@ -1485,10 +1483,9 @@ async function teamView({ panel }) {
     waiting.length ? h('div', { class: 'list' }, waiting.map(p => h('div', { class: 'row' },
       h('div', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(p.name || p.email)),
       h('div', { class: 'grow' }, h('strong', {}, p.name || 'No name given'), h('div', { class: 'muted small' }, `${p.email} · signed up ${when(p.created_at)}`)),
-      h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add as member'),
-      h('button', { class: 'btn small ghost', onclick: add(p, 'admin') }, 'Add as admin'),
+      h('button', { class: 'btn small primary', onclick: add(p, 'member') }, 'Add'), // owner 2026-12-05: no roles; every member can do everything
       isOwner() ? h('button', { class: 'btn small ghost danger', onclick: decline(p) }, 'Decline') : null)))
-      : h('p', { class: 'muted' }, 'Nobody waiting right now.'),
+      : h('p', { class: 'muted' }, isOwner() ? 'Nobody waiting right now. New sign-ups show up here with Add and Decline buttons.' : 'Nobody waiting right now.'),
     isOwner() && declined.length ? h('details', { class: 'declined' },
       h('summary', { class: 'muted small' }, `Declined (${declined.length})`),
       h('div', { class: 'list' }, declined.map(p => h('div', { class: 'row' },
@@ -1503,9 +1500,6 @@ async function teamView({ panel }) {
         h('div', { class: 'grow' }, h('strong', {}, label, self ? ' (you)' : ''), h('div', { class: 'muted small' }, [p.email, AGENT[m.status], m.cell || p.gv_number ? `cell ${m.cell || usPhone(p.gv_number)}` : 'no cell'].filter(Boolean).join(' · '))),
         h('button', { class: 'btn small ghost', onclick: rename(m) }, 'Rename'),
         h('button', { class: 'btn small ghost', onclick: setCell(m) }, 'Cell'),
-        self ? h('span', { class: 'pill' }, m.role) // no self-demote, so a panel never loses its last admin by accident
-          : h('label', { class: 'assign' }, h('span', { class: 'sr' }, `Role for ${label}`), select([['member', 'Member'], ['admin', 'Admin']], m.role,
-            v => act(sb.from('members').update({ role: v }).eq('user_id', m.user_id).eq('panel_id', panel), `${label} is now ${v}`))),
         self ? null : h('button', { class: 'btn small ghost', onclick: remove(m, label) }, 'Remove'));
     })));
 }
@@ -1572,14 +1566,11 @@ function messageEditor(s, panel) {
     // pressing 1 is the only way through, so a last line that never says it strands the caller
     if (end && !/\b(1|one)\b/i.test(end) && !confirm('Your last line doesn\'t mention pressing 1, and pressing 1 is how they reach you. Save anyway?')) return;
     const { data, error } = await sb.from('panels').update({ ivr_from: null, ivr_start: null, ivr_text: text || null, ivr_end: end || null }).eq('id', panel).select('id');
-    if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ' (owner only)'}.`);
+    if (error || !data?.length) return alert(`Couldn't save${error ? ': ' + error.message : ''}.`);
     toast('Saved: press-1 calls and IVR First use it now');
     render();
   };
-  if (!isOwner()) return h('div', { class: 'card press1-msg' }, // other admins see the message but can't change it
-    h('div', { class: 'eyebrow' }, 'What they hear'),
-    h('p', { class: 'quote' }, `“${s.message || '…'}”`),
-    h('p', { class: 'muted small' }, 'Only the owner account can change this.'));
+  // owner 2026-12-05: every member can change the press-1 message
   return h('form', { class: 'card press1-msg', onsubmit: save },
     label('What they hear', h('textarea', { name: 'text', rows: 4, maxlength: 400, placeholder: s.defaultText || '' }, s.text || '')),
     h('p', { class: 'muted small' }, 'Your message, said first, word for word.'),
@@ -1591,8 +1582,7 @@ function messageEditor(s, panel) {
     h('div', { class: 'actions' }, h('button', { class: 'btn primary' }, 'Save')));
 }
 
-async function press1View({ panel }) {
-  if (!isAdmin()) return empty('Only admins can run press-1 calls.');
+async function press1View({ panel }) { // every member: start calls, change the message; connecting the phone line stays with the admin
   const [res, calls] = await Promise.all([
     sb.functions.invoke('press1', { body: { action: 'status', panel } }),
     q(sb.from('calls').select('*').eq('panel_id', panel).eq('kind', 'ivr').order('created_at', { ascending: false }).limit(100)),
@@ -1622,7 +1612,7 @@ async function press1View({ panel }) {
       check(s.agents > 0, `${s.agents} agent${s.agents === 1 ? '' : 's'} Available to take calls${s.ringsPhones ? ' on their phone' : ''}`,
         s.ringsPhones ? 'No Available agent has a phone to ring: each person adds their cell on My phone' : 'No agent is set to Available'),
       check(s.eligible > 0, `${s.eligible} lead${s.eligible === 1 ? '' : 's'} ready to call`, 'No leads ready: only leads with a phone number, tagged Call Now or Left Voicemail, and not opted out')),
-    phoneLine(s),
+    isAdmin() ? phoneLine(s) : null,
     messageEditor(s, panel),
     h('h3', {}, 'Recent press-1 calls'),
     calls.length ? h('div', { class: 'list' }, calls.map(callRow)) : empty('No press-1 calls yet.'));
