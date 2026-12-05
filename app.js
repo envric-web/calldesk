@@ -1113,48 +1113,107 @@ function wrapUp(answered) {
 
 // ---------- leads, split by tag ----------
 
-// Bulk lead import from a CSV (owner only). Name/Phone/Email map to their columns; every other column shows on the lead.
-const CSV_NAME = ['name', 'full name', 'fullname', 'contact', 'contact name', 'customer', 'customer name', 'first name', 'lead'];
-const CSV_PHONE = ['phone', 'phone number', 'phonenumber', 'number', 'mobile', 'cell', 'cell phone', 'tel', 'telephone'];
+// Bulk lead import (owner only) from Excel (.csv) or Notepad (.txt), laid out any way: one person per line, or a few
+// lines per person with a blank line between. Name, phone and email are found by what they look like, wherever they sit
+// (owner 2026-12-05: "even if it's not the right spot"); column titles only help. Everything else shows on the lead.
+const CSV_NAME = ['name', 'full name', 'fullname', 'contact', 'contact name', 'customer', 'customer name', 'first name', 'firstname', 'first', 'lead'];
+const CSV_LAST = ['last name', 'lastname', 'last', 'surname'];
+const CSV_PHONE = ['phone', 'phone number', 'phonenumber', 'number', 'mobile', 'mobile number', 'cell', 'cell phone', 'tel', 'telephone'];
 const CSV_EMAIL = ['email', 'e-mail', 'email address', 'mail'];
+const LABELS = [...CSV_NAME, ...CSV_LAST, ...CSV_PHONE, ...CSV_EMAIL];
+const labelOf = s => (s || '').toLowerCase().replace(/[_#:]+/g, ' ').replace(/\s+/g, ' ').trim(); // "Phone #", "full_name"
+const EMAIL_RE = /[^\s,;:<>()"'|]+@[^\s,;:<>()"'|]+\.[a-z]{2,}/i;
+const PHONE_RE = /\+?\(?\d[\d ().-]{7,}\d/g;
+// a number the phones can dial: 10 digits, 11 starting with 1, or + and a country code
+const findPhone = s => [...s.matchAll(PHONE_RE)].find(m => { const d = m[0].replace(/\D/g, ''); return d.length === 10 || (d.length === 11 && d[0] === '1') || (m[0][0] === '+' && d.length > 8 && d.length < 16); });
+const looksLikeName = s => /^\p{L}[\p{L} .'"-]{1,50}$/u.test(s) && s.split(' ').length <= 5 && !LABELS.includes(labelOf(s));
+const blankRow = r => !r.some(c => c.trim());
 
-function parseCSV(text) {
+function parseCSV(text, sep = ',') { // rows of cells; blank lines stay (in Notepad lists they split one person from the next)
   const rows = [];
   let row = [], field = '', q = false;
-  text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n'); // drop Excel's UTF-8 marker so the first column title still matches
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q) {
       if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; }
       else field += c;
-    } else if (c === '"') q = true;
-    else if (c === ',') { row.push(field); field = ''; }
+    } else if (c === '"' && !field.trim()) q = true; // only a quote that opens a cell; a stray one in Notepad text is just text
+    else if (c === sep) { row.push(field); field = ''; }
     else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
     else field += c;
   }
   if (field !== '' || row.length) { row.push(field); rows.push(row); }
-  return rows.filter(r => r.some(c => c.trim() !== ''));
+  return rows;
+}
+
+// One line's cells → what it says about a person. head = the file's column titles, when it has them.
+function readLine(cells, head) {
+  const p = { name: '', last: '', phone: '', email: '', details: {}, loose: [] };
+  cells.forEach((cell, i) => {
+    let s = cell.trim();
+    const em = s.match(EMAIL_RE); if (em) { p.email ||= em[0]; s = s.replace(em[0], ' | '); }
+    const ph = findPhone(s); if (ph) { p.phone ||= ph[0].trim(); s = s.slice(0, ph.index) + ' | ' + s.slice(ph.index + ph[0].length); }
+    for (let part of s.split(/\s*(?:[|\t;]| [-–] )\s*/)) {
+      part = part.replace(/^[\s:.,-]+|[\s:,-]+$/g, '');
+      const lab = part.match(/^(\p{L}[\p{L} _#'/-]{0,24}):\s*(.+)$/u); // "Name: John Smith"
+      const title = lab ? lab[1].trim() : (head?.[i] || '').trim(), k = labelOf(title);
+      let val = lab ? lab[2].trim() : part;
+      if (!val || LABELS.includes(labelOf(val))) continue; // empty, or a bare "Phone:" whose number was taken out
+      const flip = CSV_NAME.includes(k) && val.match(/^(\p{L}[\p{L}'-]+),\s*(\p{L}[\p{L} .'-]+)$/u); // "Doe, Jane" → "Jane Doe"
+      if (flip) val = flip[2] + ' ' + flip[1];
+      if (CSV_NAME.includes(k) && !p.name && looksLikeName(val)) p.name = val;
+      else if (CSV_LAST.includes(k) && !p.last && looksLikeName(val)) p.last = val;
+      else if (!title || LABELS.includes(k)) { if (val.length > 1) p.loose.push(val); } // no title, or a name/phone/email column holding something else: may still be the name ("p" of Facebook's "p:+1…" is dropped)
+      else p.details[title] = p.details[title] ? p.details[title] + ', ' + val : val;
+    }
+  });
+  if (!p.name) {
+    const i = p.loose.findIndex(looksLikeName);
+    if (i >= 0) { // "Mike Jones Rolex Submariner" with nothing between: the first two words are the name, the rest a note
+      const w = p.loose[i].split(' ');
+      if (w.length > 3) p.loose[i] = w.slice(2).join(' '), p.name = w.slice(0, 2).join(' '); else p.name = p.loose.splice(i, 1)[0];
+    }
+  }
+  return p;
+}
+
+function readLeadFile(text) {
+  text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const top = text.slice(0, 4000), sep = top.includes('\t') ? '\t' : !top.includes(',') && top.includes(';') ? ';' : ',';
+  const rows = parseCSV(text, sep);
+  while (rows.length && blankRow(rows[0])) rows.shift();
+  const hasContact = r => r.some(c => EMAIL_RE.test(c) || findPhone(c));
+  // column titles: a first line with no number or email in it that names a column ("Name", "Phone #", "email_address")
+  const head = rows[0] && rows[0].length > 1 && !hasContact(rows[0]) && rows[0].some(c => /\b(name|phone|e-?mail|mobile|cell)\b/.test(labelOf(c))) ? rows[0] : null;
+  const people = [];
+  if (head) rows.slice(1).forEach(r => { if (!blankRow(r)) people.push(readLine(r, head)); }); // one person per row
+  else { // no titles: a line that brings a second name, phone or email starts the next person; so does a blank line
+    let cur = null;
+    for (const r of rows) {
+      if (blankRow(r)) { if (cur) people.push(cur); cur = null; continue; }
+      const p = readLine(r);
+      if (cur && ((p.name && cur.name) || (p.phone && cur.phone) || (p.email && cur.email))) { people.push(cur); cur = null; }
+      if (!cur) { cur = p; continue; }
+      for (const k of ['name', 'last', 'phone', 'email']) cur[k] ||= p[k];
+      cur.loose.push(...p.loose); Object.assign(cur.details, p.details);
+    }
+    if (cur) people.push(cur);
+  }
+  return people.map(p => ({ name: [p.name, p.last].filter(Boolean).join(' '), phone: p.phone, email: p.email,
+    details: p.loose.length ? { ...p.details, Notes: [p.details.Notes, ...p.loose].filter(Boolean).join(', ') } : p.details }))
+    .filter(p => p.name || p.phone);
 }
 
 async function importLeads(panel, file) {
-  let rows;
-  try { rows = parseCSV(await file.text()); } catch { return alert("Couldn't read that file. Save it as a .csv and try again."); }
-  if (rows.length < 2) return alert('That file has a header but no rows.');
-  const header = rows[0].map(h => h.trim());
-  const find = keys => header.findIndex(h => keys.includes(h.toLowerCase()));
-  const ni = find(CSV_NAME), pi = find(CSV_PHONE), ei = find(CSV_EMAIL);
-  if (ni < 0 && pi < 0) return alert('The file needs at least a Name or Phone column. Give the first row column titles like Name, Phone, Email.');
-  const leads = [];
-  for (const r of rows.slice(1)) {
-    const g = i => (i >= 0 ? (r[i] || '').trim() : '');
-    const name = g(ni), phone = g(pi), email = g(ei);
-    if (!name && !phone) continue;
-    const details = {};
-    header.forEach((h, i) => { if (i !== ni && i !== pi && i !== ei && h && (r[i] || '').trim()) details[h] = r[i].trim(); });
-    leads.push({ panel_id: panel, source: 'Imported file', status: 'call_now', consent: false, name: name || null, phone: phone || null, email: email || null, details });
-  }
-  if (!leads.length) return alert('No rows had a name or a phone number.');
-  if (!confirm(`Import ${leads.length} lead${leads.length === 1 ? '' : 's'} into ${membership().panels.name}?\n\nOnly upload people you have permission to contact. They can be called by hand or by automated press-1 calls right away.`)) return;
+  let people;
+  try {
+    const b = new Uint8Array(await file.arrayBuffer()); // Notepad's "Unicode" saves UTF-16
+    people = readLeadFile(new TextDecoder(b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : 'utf-8').decode(b));
+  } catch { return alert("Couldn't read that file. Save it from Excel as .csv or from Notepad as .txt and try again."); }
+  if (!people.length) return alert("Couldn't find a name or phone number in that file.\n\nOne person per line works best, like:\nJohn Smith 216-555-1234 john@email.com");
+  const leads = people.map(p => ({ panel_id: panel, source: 'Imported file', status: 'call_now', consent: false, name: p.name || null, phone: p.phone || null, email: p.email || null, details: p.details }));
+  const peek = people.slice(0, 5).map(p => '• ' + [p.name || '(no name)', p.phone || '(no phone)', p.email].filter(Boolean).join('  ·  ')).join('\n') + (people.length > 5 ? `\n…and ${people.length - 5} more` : '');
+  if (!confirm(`Import ${leads.length} lead${leads.length === 1 ? '' : 's'} into ${membership().panels.name}?\n\n${peek}\n\nOnly upload people you have permission to contact. They can be called by hand or by automated press-1 calls right away.`)) return;
   let done = 0, failed = 0;
   for (let i = 0; i < leads.length; i += 500) {
     const chunk = leads.slice(i, i + 500);
@@ -1202,7 +1261,8 @@ async function leadsView({ panel, id }) {
   const shown = leads.filter(l => statusOf(l.status) === tab);
   return h('section', {},
     head('Leads', isOwner() ? h('div', { class: 'row-actions' },
-      h('label', { class: 'btn' }, 'Import file', h('input', { type: 'file', accept: '.csv,text/csv', hidden: true,
+      h('label', { class: 'btn', title: 'Excel (.csv) or Notepad (.txt), any layout: name, phone and email are picked out wherever they are' }, 'Import file',
+        h('input', { type: 'file', accept: '.csv,.txt,text/csv,text/plain', hidden: true,
         onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importLeads(panel, f); } })),
       h('button', { class: 'btn', onclick: () => $('#add-lead').toggleAttribute('hidden') }, '+ Add lead')) : null),
     isOwner() ? h('form', { id: 'add-lead', class: 'card form', hidden: true, onsubmit: async e => {
