@@ -1124,6 +1124,32 @@ const LABELS = [...CSV_NAME, ...CSV_LAST, ...CSV_PHONE, ...CSV_EMAIL];
 const labelOf = s => (s || '').toLowerCase().replace(/[_#:]+/g, ' ').replace(/\s+/g, ' ').trim(); // "Phone #", "full_name"
 const EMAIL_RE = /[^\s,;:<>()"'|]+@[^\s,;:<>()"'|]+\.[a-z]{2,}/i;
 const PHONE_RE = /\+?\(?\d[\d ().-]{7,}\d/g;
+// Card numbers carry a Luhn check digit, so only a passing 13-19 digit run is taken — that keeps order ids and
+// phone numbers out. Expiry and CVV are only read when their column says so, or when they sit with a card.
+const CARD_RE = /\b\d[\d ]{11,25}\d\b/g;
+const luhn = d => { let s = 0; for (let i = d.length - 1, alt = false; i >= 0; i--, alt = !alt) { let x = +d[i]; if (alt) { x *= 2; if (x > 9) x -= 9; } s += x; } return s % 10 === 0; };
+function takeCard(s) { // first Luhn-passing run; a trailing " 12" from a date after the number is given back
+  for (const m of s.matchAll(CARD_RE)) {
+    const digits = m[0].replace(/\D/g, "");
+    for (let cut = 0; cut <= 3; cut++) {
+      const t = digits.slice(0, digits.length - cut);
+      if (t.length < 13 || t.length > 19 || !luhn(t)) continue;
+      let seen = 0, idx = m.index;
+      for (; idx < m.index + m[0].length; idx++) { if (/\d/.test(s[idx]) && ++seen === t.length) { idx++; break; } }
+      return { card: t, start: m.index, end: idx };
+    }
+  }
+  return null;
+}
+const EXP_RE = /\b(0?[1-9]|1[0-2])\s*[\/\-. ]\s*(\d{2}|\d{4})\b/;
+const CSV_CARD = ["card", "card number", "cardnumber", "cc", "cc number", "ccnumber", "pan", "number on card", "credit card"];
+const CSV_EXP = ["exp", "expiry", "expiration", "expires", "exp date", "expiry date", "expiration date", "valid thru", "valid through"];
+const CSV_CVV = ["cvv", "cvc", "cvn", "security code", "cvv2", "cvc2", "cid"];
+const CSV_MORE = ["address", "street", "city", "town", "state", "county", "zip", "zip code", "postcode", "postal code", "dob", "date of birth", "birthday", "ssn", "social", "license", "licence", "drivers license", "dl", "bank", "bank brand", "lender", "issuer", "gender", "sex", "occupation", "job", "notes", "note", "comment", "budget", "source"];
+LABELS.push(...CSV_CARD, ...CSV_EXP, ...CSV_CVV);
+const LABEL_TITLES = [...CSV_CARD, ...CSV_EXP, ...CSV_CVV, ...CSV_MORE];
+// Column titles are tidied to what the lead shows, so any file's headers read properly ("bank_brand" → "Bank").
+const pretty = t => { const k = labelOf(t); const hit = [...CSV_CARD, ...CSV_EXP, ...CSV_CVV, ...CSV_MORE].find(l => k === l || k.replace(/[ _]/g, "") === l.replace(/[ _]/g, "")); if (!hit) return t.trim().replace(/[_]+/g, " ").replace(/\b\p{Ll}/gu, c => c.toUpperCase()); return hit.split(" ").map(w => w[0].toUpperCase() + w.slice(1)).join(" ").replace("Cvv", "CVV").replace("Ssn", "SSN").replace("Dob", "DOB"); };
 // a number the phones can dial: 10 digits, 11 starting with 1, or + and a country code
 const findPhone = s => [...s.matchAll(PHONE_RE)].find(m => { const d = m[0].replace(/\D/g, ''); return d.length === 10 || (d.length === 11 && d[0] === '1') || (m[0][0] === '+' && d.length > 8 && d.length < 16); });
 const looksLikeName = s => /^\p{L}[\p{L} .'"-]{1,50}$/u.test(s) && s.split(' ').length <= 5 && !LABELS.includes(labelOf(s));
@@ -1151,6 +1177,7 @@ function readLine(cells, head) {
   const p = { name: '', last: '', phone: '', email: '', details: {}, loose: [] };
   cells.forEach((cell, i) => {
     let s = cell.trim();
+    const cc0 = takeCard(s); if (cc0) { p.details.Card ||= cc0.card; s = s.slice(0, cc0.start) + " | " + s.slice(cc0.end); s = s.replace(/(\d{1,2}\s*[\/\-.]\s*\d{2,4})\s+/g, "$1 | "); }
     const em = s.match(EMAIL_RE); if (em) { p.email ||= em[0]; s = s.replace(em[0], ' | '); }
     const ph = findPhone(s); if (ph) { p.phone ||= ph[0].trim(); s = s.slice(0, ph.index) + ' | ' + s.slice(ph.index + ph[0].length); }
     for (let part of s.split(/\s*(?:[|\t;]| [-–] )\s*/)) {
@@ -1159,16 +1186,22 @@ function readLine(cells, head) {
       const title = lab ? lab[1].trim() : (head?.[i] || '').trim(), k = labelOf(title);
       let val = lab ? lab[2].trim() : part;
       if (!val || LABELS.includes(labelOf(val))) continue; // empty, or a bare "Phone:" whose number was taken out
+      if (CSV_CARD.includes(k)) { const c = takeCard(val); if (c) p.details.Card ||= c.card; continue; }
+      if (CSV_EXP.includes(k)) { const e = val.match(EXP_RE); if (e) p.details.Expiry ||= e[0].replace(/\s/g, ''); continue; }
+      if (CSV_CVV.includes(k) && /^\d{3,4}$/.test(val)) { p.details.CVV ||= val; continue; }
       const flip = CSV_NAME.includes(k) && val.match(/^(\p{L}[\p{L}'-]+),\s*(\p{L}[\p{L} .'-]+)$/u); // "Doe, Jane" → "Jane Doe"
       if (flip) val = flip[2] + ' ' + flip[1];
       if (CSV_NAME.includes(k) && !p.name && looksLikeName(val)) p.name = val;
       else if (CSV_LAST.includes(k) && !p.last && looksLikeName(val)) p.last = val;
       else if (!title || LABELS.includes(k)) { if (val.length > 1) p.loose.push(val); } // no title, or a name/phone/email column holding something else: may still be the name ("p" of Facebook's "p:+1…" is dropped)
-      else p.details[title] = p.details[title] ? p.details[title] + ', ' + val : val;
+      else p.details[pretty(title)] = p.details[pretty(title)] ? p.details[pretty(title)] + ', ' + val : val;
     }
   });
-  if (!p.name) {
-    const i = p.loose.findIndex(looksLikeName);
+  if (p.details.Card) { // a card without its expiry on a titled line: take the date and code out of the loose words
+    if (!p.details.Expiry) { const i = p.loose.findIndex(l => EXP_RE.test(l) && /^\s*\d{1,2}\s*[\/\-. ]\s*\d{2,4}\s*$/.test(l)); if (i >= 0) p.details.Expiry = p.loose.splice(i, 1)[0].trim(); }
+    if (!p.details.CVV) { const i = p.loose.findIndex(l => /^\d{3,4}$/.test(l.trim())); if (i >= 0) p.details.CVV = p.loose.splice(i, 1)[0].trim(); }
+  }
+  if (!p.name) {    const i = p.loose.findIndex(looksLikeName);
     if (i >= 0) { // "Mike Jones Rolex Submariner" with nothing between: the first two words are the name, the rest a note
       const w = p.loose[i].split(' ');
       if (w.length > 3) p.loose[i] = w.slice(2).join(' '), p.name = w.slice(0, 2).join(' '); else p.name = p.loose.splice(i, 1)[0];
@@ -1184,7 +1217,7 @@ function readLeadFile(text) {
   while (rows.length && blankRow(rows[0])) rows.shift();
   const hasContact = r => r.some(c => EMAIL_RE.test(c) || findPhone(c));
   // column titles: a first line with no number or email in it that names a column ("Name", "Phone #", "email_address")
-  const head = rows[0] && rows[0].length > 1 && !hasContact(rows[0]) && rows[0].some(c => /\b(name|phone|e-?mail|mobile|cell)\b/.test(labelOf(c))) ? rows[0] : null;
+  const head = rows[0] && rows[0].length > 1 && !hasContact(rows[0]) && rows[0].some(c => /\b(name|phone|e-?mail|mobile|cell|card|cc|exp)\b/.test(labelOf(c))) ? rows[0] : null;
   const people = [];
   if (head) rows.slice(1).forEach(r => { if (!blankRow(r)) people.push(readLine(r, head)); }); // one person per row
   else { // no titles: a line that brings a second name, phone or email starts the next person; so does a blank line
